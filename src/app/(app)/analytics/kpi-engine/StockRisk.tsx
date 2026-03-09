@@ -8,6 +8,7 @@ type Product = {
   name: string;
   stock_kg: number | null;
   low_stock_threshold: number | null;
+  price_per_kg: number | null;
 };
 
 type DailySale = {
@@ -25,7 +26,8 @@ function isoDate(d: Date) {
   return d.toISOString().slice(0, 10);
 }
 
-function getRiskLabel(doi: number | null) {
+function getRiskLabel(doi: number | null, isDeadStock: boolean) {
+  if (isDeadStock) return "Dead Stock";
   if (doi === null) return "No sales data";
   if (doi < 3) return "Critical";
   if (doi < 7) return "Low";
@@ -48,7 +50,7 @@ export default function StockRisk() {
 
     const { data: prodData, error: prodError } = await supabase
       .from("products")
-      .select("id, name, stock_kg, low_stock_threshold");
+      .select("id, name, stock_kg, low_stock_threshold, price_per_kg");
 
     if (prodError) {
       setErrorMsg(prodError.message);
@@ -93,33 +95,48 @@ export default function StockRisk() {
     const rows = products.map((p) => {
       const stock = safeNum(p.stock_kg);
       const threshold = safeNum(p.low_stock_threshold);
+      const pricePerKg = safeNum(p.price_per_kg);
       const avgDailySales = avgDailyByProduct.get(p.id) ?? 0;
       const doi = avgDailySales > 0 ? stock / avgDailySales : null;
+      const value = stock * pricePerKg;
+      const isDeadStock = avgDailySales === 0 && stock > 0;
+      const isOverStock = stock > 5000;
+      const isLowStock = stock <= threshold;
 
       return {
         ...p,
         stock,
         threshold,
+        pricePerKg,
         avgDailySales,
         doi,
-        isLowStock: stock <= threshold,
-        isOverStock: stock > 5000,
+        value,
+        isLowStock,
+        isOverStock,
+        isDeadStock,
         hasNoSalesData: doi === null,
-        riskLabel: getRiskLabel(doi),
+        riskLabel: getRiskLabel(doi, isDeadStock),
       };
     });
 
     const lowStock = rows.filter((r) => r.isLowStock);
     const overStock = rows.filter((r) => r.isOverStock);
     const criticalDOI = rows.filter((r) => r.doi !== null && r.doi < 3);
-    const noSalesData = rows.filter((r) => r.hasNoSalesData);
+    const deadStock = rows.filter((r) => r.isDeadStock);
+
+    const deadStockValue = deadStock.reduce((sum, r) => sum + r.value, 0);
+    const overStockValue = overStock.reduce((sum, r) => sum + r.value, 0);
+    const totalRiskValue = deadStockValue + overStockValue;
 
     return {
       rows,
       lowStock,
       overStock,
       criticalDOI,
-      noSalesData,
+      deadStock,
+      deadStockValue,
+      overStockValue,
+      totalRiskValue,
     };
   }, [products, sales]);
 
@@ -131,8 +148,8 @@ export default function StockRisk() {
             Stock Risk
           </h2>
           <p className="mt-1 text-sm text-slate-500">
-            Risk monitoring for low stock, overstock, critical DOI, and products
-            without sales data.
+            Risk monitoring for low stock, overstock, critical DOI, dead stock,
+            and total value at risk.
           </p>
         </div>
 
@@ -171,10 +188,30 @@ export default function StockRisk() {
           tone={derived.criticalDOI.length > 0 ? "danger" : "neutral"}
         />
         <KpiCard
-          title="No Sales Data"
-          value={loading ? "—" : String(derived.noSalesData.length)}
-          sub="Cannot compute DOI"
-          tone={derived.noSalesData.length > 0 ? "warning" : "neutral"}
+          title="Dead Stock Products"
+          value={loading ? "—" : String(derived.deadStock.length)}
+          sub="No sales in last 7 days"
+          tone={derived.deadStock.length > 0 ? "danger" : "neutral"}
+        />
+        <KpiCard
+          title="Dead Stock Value"
+          value={
+            loading
+              ? "—"
+              : `₹ ${derived.deadStockValue.toLocaleString("en-IN")}`
+          }
+          sub="Capital stuck in non-moving stock"
+          tone={derived.deadStockValue > 0 ? "danger" : "neutral"}
+        />
+        <KpiCard
+          title="Total Risk Value"
+          value={
+            loading
+              ? "—"
+              : `₹ ${derived.totalRiskValue.toLocaleString("en-IN")}`
+          }
+          sub="Dead stock value + overstock value"
+          tone={derived.totalRiskValue > 0 ? "danger" : "neutral"}
         />
       </div>
 
@@ -194,16 +231,17 @@ export default function StockRisk() {
                 <th className="py-3 pr-4">Threshold</th>
                 <th className="py-3 pr-4">Avg Daily Sales (7d)</th>
                 <th className="py-3 pr-4">DOI</th>
+                <th className="py-3 pr-4">Value</th>
                 <th className="py-3">Risk Status</th>
               </tr>
             </thead>
 
             <tbody className="divide-y divide-slate-100">
               {loading ? (
-                <TableSkeleton rows={8} cols={6} />
+                <TableSkeleton rows={8} cols={7} />
               ) : derived.rows.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-6 text-center text-slate-500">
+                  <td colSpan={7} className="py-6 text-center text-slate-500">
                     No products found.
                   </td>
                 </tr>
@@ -213,13 +251,15 @@ export default function StockRisk() {
                     <td className="py-3 pr-4">
                       <div className="font-medium text-slate-900">{p.name}</div>
                       <div className="text-xs text-slate-500">
-                        {p.isLowStock
-                          ? "Low stock alert"
-                          : p.isOverStock
-                            ? "Overstock alert"
-                            : p.hasNoSalesData
-                              ? "Missing sales records"
-                              : "Tracked normally"}
+                        {p.isDeadStock
+                          ? "Dead stock detected"
+                          : p.isLowStock
+                            ? "Low stock alert"
+                            : p.isOverStock
+                              ? "Overstock alert"
+                              : p.hasNoSalesData
+                                ? "Missing sales records"
+                                : "Tracked normally"}
                       </div>
                     </td>
                     <td className="py-3 pr-4">
@@ -234,12 +274,17 @@ export default function StockRisk() {
                     <td className="py-3 pr-4">
                       {p.doi === null ? "—" : `${p.doi.toFixed(1)} days`}
                     </td>
+                    <td className="py-3 pr-4">
+                      ₹ {p.value.toLocaleString("en-IN")}
+                    </td>
                     <td className="py-3">
                       <Badge
                         tone={
+                          p.riskLabel === "Dead Stock" ||
                           p.riskLabel === "Critical"
                             ? "danger"
-                            : p.riskLabel === "Low"
+                            : p.riskLabel === "Low" ||
+                                p.riskLabel === "No sales data"
                               ? "warning"
                               : p.riskLabel === "Healthy"
                                 ? "success"
@@ -317,7 +362,7 @@ function Badge({
 
 function TableSkeleton({
   rows = 8,
-  cols = 6,
+  cols = 7,
 }: {
   rows?: number;
   cols?: number;
