@@ -2,32 +2,32 @@ import Link from "next/link";
 
 export default function AnalyticsPage() {
   return (
-    <div className="space-y-6">
+    <div className="p-6">
+      <h1 className="text-3xl font-bold tracking-tight text-slate-900">
+        Analytics
+      </h1>
 
-      <h1 className="text-2xl font-bold">Analytics</h1>
-
-      <div className="grid grid-cols-3 gap-6 max-w-3xl">
-
-        <Link href="/analytics/kpi-engine">
-          <div className="border rounded-xl p-6 hover:bg-slate-50 cursor-pointer">
-            <h2 className="font-semibold">KPI Engine</h2>
-            <p className="text-sm text-slate-500">
-              Inventory performance metrics
-            </p>
-          </div>
+      <div className="mt-8 grid grid-cols-1 gap-6 md:grid-cols-2">
+        <Link
+          href="/analytics/kpi-engine"
+          className="rounded-2xl border border-slate-300 bg-white p-8 transition hover:bg-slate-50"
+        >
+          <h2 className="text-2xl font-bold text-slate-900">KPI Engine</h2>
+          <p className="mt-2 text-slate-500">
+            Inventory performance metrics
+          </p>
         </Link>
 
-        <Link href="/analytics/smart-kpis">
-          <div className="border rounded-xl p-6 hover:bg-slate-50 cursor-pointer">
-            <h2 className="font-semibold">Smart KPIs</h2>
-            <p className="text-sm text-slate-500">
-              Product intelligence insights
-            </p>
-          </div>
+        <Link
+          href="/analytics/smart-kpis"
+          className="rounded-2xl border border-slate-300 bg-white p-8 transition hover:bg-slate-50"
+        >
+          <h2 className="text-2xl font-bold text-slate-900">Smart KPIs</h2>
+          <p className="mt-2 text-slate-500">
+            Product intelligence insights
+          </p>
         </Link>
-
       </div>
-
     </div>
   );
 }
