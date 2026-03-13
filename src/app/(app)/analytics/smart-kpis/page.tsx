@@ -17,6 +17,11 @@ type DailySale = {
   sale_date: string;
 };
 
+type RecommendedAction = {
+  title: string;
+  message: string;
+};
+
 function safeNum(v: unknown) {
   const n = Number(v ?? 0);
   return Number.isFinite(n) ? n : 0;
@@ -34,6 +39,157 @@ function formatMoney(value: number) {
   return `₹ ${value.toLocaleString("en-IN")}`;
 }
 
+function getRecommendedActions({
+  slowMovingProduct,
+  fastMovingProduct,
+  highestRiskProduct,
+  mostValuableProduct,
+  reorderSoonProduct,
+  inventoryConcentrationProduct,
+}: {
+  slowMovingProduct: {
+    name: string;
+    avgDailySales: number;
+  } | null;
+  fastMovingProduct: {
+    name: string;
+    avgDailySales: number;
+  } | null;
+  highestRiskProduct: {
+    name: string;
+    isDeadStock: boolean;
+    isOverStock: boolean;
+    isLowStock: boolean;
+    isCriticalDoi: boolean;
+  } | null;
+  mostValuableProduct: {
+    name: string;
+    value: number;
+    avgDailySales: number;
+    isDeadStock: boolean;
+    isOverStock: boolean;
+    concentrationPct: number;
+  } | null;
+  reorderSoonProduct: {
+    name: string;
+    doi: number | null;
+  } | null;
+  inventoryConcentrationProduct: {
+    name: string;
+    concentrationPct: number;
+    avgDailySales: number;
+    isDeadStock: boolean;
+    isOverStock: boolean;
+  } | null;
+}): RecommendedAction[] {
+  const actions: RecommendedAction[] = [];
+
+  if (mostValuableProduct) {
+    if (mostValuableProduct.isDeadStock) {
+      actions.push({
+        title: "Urgent capital recovery needed",
+        message: `${mostValuableProduct.name} holds high inventory value but is not moving. Prioritize clearance, discounting, or faster sales conversion.`,
+      });
+    } else if (mostValuableProduct.isOverStock) {
+      actions.push({
+        title: "Slow next purchase cycle",
+        message: `${mostValuableProduct.name} carries high capital and is already overstocked. Avoid adding more stock until movement improves.`,
+      });
+    } else if (mostValuableProduct.avgDailySales > 0) {
+      actions.push({
+        title: "Maintain strategic inventory",
+        message: `${mostValuableProduct.name} holds high inventory value, but active sales support the investment. Continue stocking carefully and monitor demand regularly.`,
+      });
+    } else {
+      actions.push({
+        title: "Review capital allocation",
+        message: `${mostValuableProduct.name} holds the highest inventory value. Review whether this capital level is justified by current demand.`,
+      });
+    }
+  }
+
+  if (slowMovingProduct) {
+    actions.push({
+      title: "Push sales for slow-moving product",
+      message: `${slowMovingProduct.name} is currently the slowest moving active product. Consider discounting, offers, or better sales focus to improve turnover.`,
+    });
+  }
+if (highestRiskProduct) {
+  if (highestRiskProduct.isDeadStock) {
+    actions.push({
+      title: "Clear dead stock urgently",
+      message: `${highestRiskProduct.name} is tying up capital without movement. Prioritize clearance or discounting.`,
+    });
+  } else if (highestRiskProduct.isOverStock) {
+    actions.push({
+      title: "Reduce excess stock pressure",
+      message: `${highestRiskProduct.name} is currently overstocked. Slow the next purchase cycle until stock normalizes.`,
+    });
+  } else if (highestRiskProduct.isLowStock) {
+    actions.push({
+      title: "Prevent stockout risk",
+      message: `${highestRiskProduct.name} is running low. Review replenishment timing soon.`,
+    });
+  } else if (highestRiskProduct.isCriticalDoi) {
+    actions.push({
+      title: "Protect short inventory coverage",
+      message: `${highestRiskProduct.name} has critical inventory coverage. Replenishment planning should be prioritized.`,
+    });
+  } else {
+    actions.push({
+      title: "Monitor capital-heavy inventory",
+      message: `${highestRiskProduct.name} currently carries high capital exposure in inventory. Demand may support this position, but concentration and stock value should still be reviewed regularly.`,
+    });
+  }
+}
+
+  if (reorderSoonProduct && reorderSoonProduct.doi !== null) {
+    actions.push({
+      title: "Prepare reorder plan",
+      message: `${reorderSoonProduct.name} may require restocking soon with only ${reorderSoonProduct.doi.toFixed(
+        1
+      )} days of inventory left. Align supplier readiness and expected demand.`,
+    });
+  } else {
+    actions.push({
+      title: "Reorder status",
+      message: "No urgent reorder signals detected right now.",
+    });
+  }
+
+  if (
+    inventoryConcentrationProduct &&
+    inventoryConcentrationProduct.concentrationPct >= 40
+  ) {
+    if (
+      inventoryConcentrationProduct.avgDailySales > 0 &&
+      !inventoryConcentrationProduct.isDeadStock
+    ) {
+      actions.push({
+        title: "High concentration, but demand-supported",
+        message: `${inventoryConcentrationProduct.name} accounts for ${inventoryConcentrationProduct.concentrationPct.toFixed(
+          1
+        )}% of total inventory value. Current movement supports this concentration, but it should still be monitored carefully.`,
+      });
+    } else {
+      actions.push({
+        title: "Reduce concentration exposure",
+        message: `${inventoryConcentrationProduct.name} accounts for ${inventoryConcentrationProduct.concentrationPct.toFixed(
+          1
+        )}% of total inventory value. Consider diversifying capital across more products.`,
+      });
+    }
+  }
+
+  if (fastMovingProduct) {
+    actions.push({
+      title: "Protect fast-moving availability",
+      message: `${fastMovingProduct.name} is your fastest moving product. Keep supply continuity strong to avoid missed sales opportunities.`,
+    });
+  }
+
+  return actions;
+}
 export default function SmartKpisPage() {
   const [products, setProducts] = useState<Product[]>([]);
   const [sales, setSales] = useState<DailySale[]>([]);
@@ -148,10 +304,10 @@ export default function SmartKpisPage() {
         .sort((a, b) => a.avgDailySales - b.avgDailySales)[0] ?? null;
 
     const mostValuableProduct =
-      rowsWithShare.sort((a, b) => b.value - a.value)[0] ?? null;
+      [...rowsWithShare].sort((a, b) => b.value - a.value)[0] ?? null;
 
     const highestRiskProduct =
-      rowsWithShare.sort((a, b) => b.riskScore - a.riskScore)[0] ?? null;
+      [...rowsWithShare].sort((a, b) => b.riskScore - a.riskScore)[0] ?? null;
 
     const reorderSoonProduct =
       rowsWithShare
@@ -163,7 +319,7 @@ export default function SmartKpisPage() {
         })[0] ?? null;
 
     const inventoryConcentrationProduct =
-      rowsWithShare.sort((a, b) => b.concentrationPct - a.concentrationPct)[0] ??
+      [...rowsWithShare].sort((a, b) => b.concentrationPct - a.concentrationPct)[0] ??
       null;
 
     return {
@@ -177,6 +333,54 @@ export default function SmartKpisPage() {
       inventoryConcentrationProduct,
     };
   }, [products, sales]);
+const recommendedActions = getRecommendedActions({
+  slowMovingProduct: derived.slowMovingProduct
+    ? {
+        name: derived.slowMovingProduct.name,
+        avgDailySales: derived.slowMovingProduct.avgDailySales,
+      }
+    : null,
+  fastMovingProduct: derived.fastMovingProduct
+    ? {
+        name: derived.fastMovingProduct.name,
+        avgDailySales: derived.fastMovingProduct.avgDailySales,
+      }
+    : null,
+  highestRiskProduct: derived.highestRiskProduct
+    ? {
+        name: derived.highestRiskProduct.name,
+        isDeadStock: derived.highestRiskProduct.isDeadStock,
+        isOverStock: derived.highestRiskProduct.isOverStock,
+        isLowStock: derived.highestRiskProduct.isLowStock,
+        isCriticalDoi: derived.highestRiskProduct.isCriticalDoi,
+      }
+    : null,
+  mostValuableProduct: derived.mostValuableProduct
+    ? {
+        name: derived.mostValuableProduct.name,
+        value: derived.mostValuableProduct.value,
+        avgDailySales: derived.mostValuableProduct.avgDailySales,
+        isDeadStock: derived.mostValuableProduct.isDeadStock,
+        isOverStock: derived.mostValuableProduct.isOverStock,
+        concentrationPct: derived.mostValuableProduct.concentrationPct,
+      }
+    : null,
+  reorderSoonProduct: derived.reorderSoonProduct
+    ? {
+        name: derived.reorderSoonProduct.name,
+        doi: derived.reorderSoonProduct.doi,
+      }
+    : null,
+  inventoryConcentrationProduct: derived.inventoryConcentrationProduct
+    ? {
+        name: derived.inventoryConcentrationProduct.name,
+        concentrationPct: derived.inventoryConcentrationProduct.concentrationPct,
+        avgDailySales: derived.inventoryConcentrationProduct.avgDailySales,
+        isDeadStock: derived.inventoryConcentrationProduct.isDeadStock,
+        isOverStock: derived.inventoryConcentrationProduct.isOverStock,
+      }
+    : null,
+});
 
   return (
     <div>
@@ -250,19 +454,19 @@ export default function SmartKpisPage() {
           title="Highest Risk Product"
           loading={loading}
           name={derived.highestRiskProduct?.name ?? null}
-          value={
-            derived.highestRiskProduct
-              ? derived.highestRiskProduct.isDeadStock
-                ? "Dead Stock"
-                : derived.highestRiskProduct.isOverStock
-                  ? "Overstock"
-                  : derived.highestRiskProduct.isLowStock
-                    ? "Low Stock"
-                    : derived.highestRiskProduct.isCriticalDoi
-                      ? "Critical DOI"
-                      : "Monitor"
-              : null
-          }
+       value={
+  derived.highestRiskProduct
+    ? derived.highestRiskProduct.isDeadStock
+      ? "Dead Stock"
+      : derived.highestRiskProduct.isOverStock
+        ? "Overstock"
+        : derived.highestRiskProduct.isLowStock
+          ? "Low Stock"
+          : derived.highestRiskProduct.isCriticalDoi
+            ? "Critical DOI"
+            : "High Value Exposure"
+    : null
+}
           sub="Most operationally risky product"
           tone="danger"
         />
@@ -326,16 +530,46 @@ export default function SmartKpisPage() {
                   : "No urgent reorder signal right now."
             }
           />
-          <SummaryItem
-            label="Biggest risk"
-            text={
-              loading
-                ? "Loading..."
-                : derived.highestRiskProduct
-                  ? `${derived.highestRiskProduct.name} is currently the highest risk product based on stock and sales behavior.`
-                  : "No risk insight available."
-            }
-          />
+      <SummaryItem
+  label="Biggest risk"
+  text={
+    loading
+      ? "Loading..."
+      : derived.highestRiskProduct
+        ? derived.highestRiskProduct.isDeadStock
+          ? `${derived.highestRiskProduct.name} currently has the highest risk due to dead stock and blocked inventory value.`
+          : derived.highestRiskProduct.isOverStock
+            ? `${derived.highestRiskProduct.name} currently has the highest risk due to overstock exposure.`
+            : derived.highestRiskProduct.isLowStock
+              ? `${derived.highestRiskProduct.name} currently has the highest risk due to low stock pressure.`
+              : derived.highestRiskProduct.isCriticalDoi
+                ? `${derived.highestRiskProduct.name} currently has the highest risk due to critical inventory coverage.`
+                : `${derived.highestRiskProduct.name} currently carries the highest capital exposure in inventory value.`
+        : "No risk insight available."
+  }
+/>
+        </div>
+      </div>
+
+      <div className="mt-6 rounded-2xl border border-slate-200 bg-white p-5">
+        <h2 className="text-base font-semibold text-slate-900">
+          Recommended Actions
+        </h2>
+
+        <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-2">
+          {loading ? (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">
+              Loading recommended actions...
+            </div>
+          ) : (
+            recommendedActions.map((action, index) => (
+              <ActionItem
+                key={index}
+                title={action.title}
+                message={action.message}
+              />
+            ))
+          )}
         </div>
       </div>
     </div>
@@ -391,6 +625,21 @@ function SummaryItem({
     <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
       <div className="text-sm font-semibold text-slate-900">{label}</div>
       <div className="mt-2 text-sm text-slate-600">{text}</div>
+    </div>
+  );
+}
+
+function ActionItem({
+  title,
+  message,
+}: {
+  title: string;
+  message: string;
+}) {
+  return (
+    <div className="rounded-xl border border-blue-200 bg-blue-50 p-4">
+      <div className="text-sm font-semibold text-blue-900">{title}</div>
+      <div className="mt-2 text-sm text-blue-800">{message}</div>
     </div>
   );
 }
