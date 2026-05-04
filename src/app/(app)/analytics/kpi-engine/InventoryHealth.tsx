@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
+import { computeInventoryIntelligence } from "@/lib/inventoryIntelligence";
 
 type Product = {
   id: string;
@@ -9,28 +10,26 @@ type Product = {
   stock_kg: number | null;
   price_per_kg: number | null;
   low_stock_threshold: number | null;
+  created_at: string | null;
 };
 
 type DailySale = {
-  product_id: string;
-  qty_sold_kg: number | null;
-  sale_date: string;
+  id: string;
+  product_id: string | null;
+  quantity_kg: number | null;
+  sale_date: string | null;
 };
-
-function safeNum(v: unknown) {
-  const n = Number(v ?? 0);
-  return Number.isFinite(n) ? n : 0;
-}
+const statusMap = {
+  critical: { label: "Critical", tone: "danger" as const },
+  low: { label: "Low", tone: "warning" as const },
+  healthy: { label: "Healthy", tone: "success" as const },
+  overstock: { label: "Overstock", tone: "warning" as const },
+  no_sales_data: { label: "No sales data", tone: "neutral" as const },
+  new_product: { label: "New Product", tone: "neutral" as const },
+};
 
 function isoDate(d: Date) {
   return d.toISOString().slice(0, 10);
-}
-
-function riskFromDOI(doi: number | null) {
-  if (doi === null) return { label: "No sales data", tone: "neutral" as const };
-  if (doi < 3) return { label: "Critical", tone: "danger" as const };
-  if (doi < 7) return { label: "Low", tone: "warning" as const };
-  return { label: "Healthy", tone: "success" as const };
 }
 
 export default function InventoryHealth() {
@@ -39,6 +38,7 @@ export default function InventoryHealth() {
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [turnoverRatio, setTurnoverRatio] = useState<number | null>(null);
+
   useEffect(() => {
     fetchAll();
   }, []);
@@ -49,7 +49,7 @@ export default function InventoryHealth() {
 
     const { data: prodData, error: prodError } = await supabase
       .from("products")
-      .select("id, name, stock_kg, price_per_kg, low_stock_threshold");
+      .select("id, name, stock_kg, price_per_kg, low_stock_threshold, created_at");
 
     if (prodError) {
       setErrorMsg(prodError.message);
@@ -60,14 +60,16 @@ export default function InventoryHealth() {
     const prodRows = (prodData ?? []) as Product[];
     setProducts(prodRows);
 
-    const from = new Date();
-    from.setDate(from.getDate() - 6);
-    const fromISO = isoDate(from);
+   const from = new Date();
+from.setDate(from.getDate() - 29);
+const fromISO = isoDate(from);
+const todayISO = isoDate(new Date());
 
-    const { data: salesData, error: salesError } = await supabase
-      .from("daily_sales")
-      .select("product_id, qty_sold_kg, sale_date")
-      .gte("sale_date", fromISO);
+const { data: salesData, error: salesError } = await supabase
+  .from("sales")
+  .select("id, product_id, quantity_kg, sale_date")
+  .gte("sale_date", fromISO)
+  .lte("sale_date", todayISO);
 
     if (salesError) {
       console.error("Sales fetch error:", salesError.message);
@@ -80,66 +82,50 @@ export default function InventoryHealth() {
   }
 
   const derived = useMemo(() => {
-    const sumByProduct = new Map<string, number>();
-
-    for (const s of sales) {
-      const prev = sumByProduct.get(s.product_id) ?? 0;
-      sumByProduct.set(s.product_id, prev + safeNum(s.qty_sold_kg));
-    }
-
-    const avgDailyByProduct = new Map<string, number>();
-    for (const [pid, sum] of sumByProduct.entries()) {
-      avgDailyByProduct.set(pid, sum / 7);
-    }
-
-    const rows = products.map((p) => {
-      const stock = safeNum(p.stock_kg);
-      const threshold = safeNum(p.low_stock_threshold);
-      const avgDailySales = avgDailyByProduct.get(p.id) ?? 0;
-      const doi = avgDailySales > 0 ? stock / avgDailySales : null;
-
-      return {
-        ...p,
-        stock,
-        threshold,
-        avgDailySales,
-        doi,
-        isLow: stock <= threshold,
-        isOver: stock > 5000,
-      };
+    const intelligence = computeInventoryIntelligence({
+      products,
+      sales,
     });
 
-    const avgDOIList = rows
-      .map((r) => r.doi)
-      .filter((x): x is number => typeof x === "number" && Number.isFinite(x));
+    const avgDOIList = intelligence
+      .map((r) => r.days_of_inventory)
+      .filter((x): x is number => x !== null);
 
     const avgDOI =
       avgDOIList.length > 0
         ? avgDOIList.reduce((a, b) => a + b, 0) / avgDOIList.length
         : null;
 
-    const lowStockCount = rows.filter((r) => r.isLow).length;
-    const overStockCount = rows.filter((r) => r.isOver).length;
-    const healthyCount = rows.filter((r) => !r.isLow && !r.isOver).length;
-    // Total sales in last 7 days
-const totalSales = sales.reduce(
-  (sum, s) => sum + safeNum(s.qty_sold_kg),
-  0
-);
+    const lowStockCount = intelligence.filter(
+      (r) => r.health_status === "low" || r.health_status === "critical"
+    ).length;
 
-// Average inventory
-const totalStock = rows.reduce(
-  (sum, r) => sum + safeNum(r.stock),
-  0
-);
+    const overStockCount = intelligence.filter(
+      (r) => r.health_status === "overstock"
+    ).length;
 
-const avgInventory = rows.length > 0 ? totalStock / rows.length : 0;
+    const healthyCount = intelligence.filter(
+      (r) => r.health_status === "healthy"
+    ).length;
 
-const turnover =
-  avgInventory > 0 ? totalSales / avgInventory : null;
+    const totalSales = intelligence.reduce(
+      (sum, r) => sum + r.sold_last_7_days,
+      0
+    );
+
+    const totalStock = intelligence.reduce(
+      (sum, r) => sum + r.stock_kg,
+      0
+    );
+
+    const avgInventory =
+      intelligence.length > 0 ? totalStock / intelligence.length : 0;
+
+    const turnover =
+      avgInventory > 0 ? totalSales / avgInventory : null;
 
     return {
-      rows,
+      rows: intelligence,
       avgDOI,
       lowStockCount,
       overStockCount,
@@ -147,9 +133,10 @@ const turnover =
       turnover,
     };
   }, [products, sales]);
+
   useEffect(() => {
-  setTurnoverRatio(derived.turnover ?? null);
-}, [derived.turnover]);
+    setTurnoverRatio(derived.turnover ?? null);
+  }, [derived.turnover]);
 
   return (
     <div>
@@ -159,7 +146,8 @@ const turnover =
             Inventory Health
           </h2>
           <p className="mt-1 text-sm text-slate-500">
-            Stock health, low stock visibility, overstock detection, and Days of Inventory based on 7-day sales.
+            Stock health, low stock visibility, overstock detection, and Days of
+            Inventory based on 30-day sales.
           </p>
         </div>
 
@@ -194,7 +182,7 @@ const turnover =
         <KpiCard
           title="Overstock Products"
           value={loading ? "—" : String(derived.overStockCount)}
-          sub="Rule: stock > 5000 kg"
+          sub="Based on inventory movement"
           tone={derived.overStockCount > 0 ? "warning" : "neutral"}
         />
         <KpiCard
@@ -206,21 +194,21 @@ const turnover =
                 ? "—"
                 : `${derived.avgDOI.toFixed(1)} days`
           }
-          sub="Based on 7-day avg sales"
+          sub="Based on 30-day avg sales"
           tone={derived.avgDOI !== null && derived.avgDOI < 7 ? "warning" : "neutral"}
         />
-          <KpiCard
-    title="Inventory Turnover Ratio"
-    value={
-      loading
-        ? "—"
-        : turnoverRatio === null
-        ? "—"
-        : turnoverRatio.toFixed(2)
-    }
-    sub="Based on 7-day sales"
-    tone="success"
-  />
+        <KpiCard
+          title="Inventory Turnover Ratio"
+          value={
+            loading
+              ? "—"
+              : turnoverRatio === null
+                ? "—"
+                : turnoverRatio.toFixed(2)
+          }
+          sub="Based on 7-day sales"
+          tone="success"
+        />
       </div>
 
       <div className="mt-6 rounded-2xl border border-slate-200 bg-white p-5">
@@ -230,12 +218,12 @@ const turnover =
               Product Health Table
             </h3>
             <p className="mt-1 text-sm text-slate-500">
-              Avg Daily Sales and DOI are computed from daily_sales over the last 7 days.
+              Avg Daily Sales and DOI are computed from sales over the last 30 days.
             </p>
           </div>
 
           <div className="text-xs text-slate-500">
-            Risk rule: DOI &lt; 3 = Critical, DOI &lt; 7 = Low
+            Shared inventory intelligence logic
           </div>
         </div>
 
@@ -246,7 +234,7 @@ const turnover =
                 <th className="py-3 pr-4">Product</th>
                 <th className="py-3 pr-4">Stock (kg)</th>
                 <th className="py-3 pr-4">Threshold</th>
-                <th className="py-3 pr-4">Avg Daily Sales (7d)</th>
+                <th className="py-3 pr-4">Avg Daily Sales (30d)</th>
                 <th className="py-3 pr-4">Days of Inventory</th>
                 <th className="py-3">Health Status</th>
               </tr>
@@ -263,33 +251,45 @@ const turnover =
                 </tr>
               ) : (
                 [...derived.rows]
-                  .sort((a, b) => b.stock - a.stock)
+                  .sort((a, b) => b.stock_kg - a.stock_kg)
                   .map((p) => {
-                    const risk = riskFromDOI(p.doi);
+                    const risk = statusMap[p.health_status];
 
                     return (
-                      <tr key={p.id} className="hover:bg-slate-50">
+                      <tr key={p.product_id} className="hover:bg-slate-50">
                         <td className="py-3 pr-4">
-                          <div className="font-medium text-slate-900">{p.name}</div>
+                          <div className="font-medium text-slate-900">
+                            {p.product_name}
+                          </div>
                           <div className="text-xs text-slate-500">
-                            {p.isLow
-                              ? "Below threshold"
-                              : p.isOver
-                                ? "Overstock condition"
-                                : "Healthy stock"}
+                            {p.health_status === "low"
+  ? "Below threshold"
+  : p.health_status === "overstock"
+    ? "Overstock condition"
+    : p.health_status === "critical"
+      ? "Critical stock"
+      : p.health_status === "no_sales_data"
+        ? "No sales data"
+        : p.health_status === "new_product"
+          ? "Recently added product"
+          : "Healthy stock"}
                           </div>
                         </td>
                         <td className="py-3 pr-4">
-                          {p.stock.toLocaleString("en-IN")}
+                          {p.stock_kg.toLocaleString("en-IN")}
                         </td>
                         <td className="py-3 pr-4">
-                          {p.threshold.toLocaleString("en-IN")}
+                          {p.low_stock_threshold.toLocaleString("en-IN")}
                         </td>
                         <td className="py-3 pr-4">
-                          {p.avgDailySales > 0 ? p.avgDailySales.toFixed(1) : "—"}
+                          {p.avg_daily_sales_30d > 0
+                            ? p.avg_daily_sales_30d.toFixed(1)
+                            : "—"}
                         </td>
                         <td className="py-3 pr-4">
-                          {p.doi === null ? "—" : `${p.doi.toFixed(1)} days`}
+                          {p.days_of_inventory === null
+                            ? "—"
+                            : `${p.days_of_inventory.toFixed(1)} days`}
                         </td>
                         <td className="py-3">
                           <Badge tone={risk.tone} text={risk.label} />
@@ -304,8 +304,8 @@ const turnover =
       </div>
 
       <p className="mt-6 text-xs text-slate-500">
-        Note: If a product shows “No sales data”, add rows in{" "}
-        <span className="font-medium">daily_sales</span> for that product to calculate DOI.
+        Note: If a product shows “No sales data”, sales-based inventory health
+        cannot be fully computed.
       </p>
     </div>
   );
@@ -332,7 +332,9 @@ function KpiCard({
   return (
     <div className={`rounded-2xl border bg-white p-5 ${ring}`}>
       <div className="text-sm font-medium text-slate-600">{title}</div>
-      <div className="mt-2 text-2xl font-bold tracking-tight text-slate-900">{value}</div>
+      <div className="mt-2 text-2xl font-bold tracking-tight text-slate-900">
+        {value}
+      </div>
       {sub ? <div className="mt-1 text-xs text-slate-500">{sub}</div> : null}
     </div>
   );
@@ -355,13 +357,21 @@ function Badge({
           : "bg-slate-50 text-slate-700 border-slate-200";
 
   return (
-    <span className={`inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-semibold ${cls}`}>
+    <span
+      className={`inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-semibold ${cls}`}
+    >
       {text}
     </span>
   );
 }
 
-function TableSkeleton({ rows = 8, cols = 6 }: { rows?: number; cols?: number }) {
+function TableSkeleton({
+  rows = 8,
+  cols = 6,
+}: {
+  rows?: number;
+  cols?: number;
+}) {
   return (
     <>
       {Array.from({ length: rows }).map((_, r) => (

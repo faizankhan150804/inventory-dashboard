@@ -13,6 +13,8 @@
     "isolatedModules": true,
     "jsx": "react-jsx",
     "incremental": true,
+    "baseUrl": ".",
+    "ignoreDeprecations": "6.0",
     "plugins": [
       {
         "name": "next"
@@ -29,7 +31,8 @@
     "lib/**/*",
     ".next/types/**/*.ts",
     ".next/dev/types/**/*.ts",
-    "**/*.mts"
-, "src/app/pages/dashboard.js"  ],
+    "**/*.mts",
+    "src/app/pages/dashboard.js"
+  ],
   "exclude": ["node_modules"]
 }

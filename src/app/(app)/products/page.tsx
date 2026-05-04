@@ -1,4 +1,5 @@
 import Link from "next/link";
+import AIReorderSuggestions from "@/components/products/AIReorderSuggestions";
 
 function Card({
   href,
@@ -16,7 +17,6 @@ function Card({
       href={href}
       className="group relative overflow-hidden rounded-2xl border border-slate-200 bg-white p-6 shadow-sm transition hover:shadow-md"
     >
-      {/* Premium accent */}
       <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-slate-900 via-slate-600 to-slate-300 opacity-80" />
 
       <div className="flex items-start justify-between gap-4">
@@ -41,7 +41,6 @@ function Card({
 export default function ProductsPage() {
   return (
     <div className="space-y-6">
-      {/* Header */}
       <div>
         <h1 className="text-2xl font-bold text-slate-900">Products</h1>
         <p className="mt-1 text-sm text-slate-600">
@@ -49,8 +48,7 @@ export default function ProductsPage() {
         </p>
       </div>
 
-      {/* Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+      <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
         <Card
           href="/products/add"
           title="Add Product"
@@ -64,6 +62,8 @@ export default function ProductsPage() {
           badge="Manage"
         />
       </div>
+
+      <AIReorderSuggestions />
     </div>
   );
 }

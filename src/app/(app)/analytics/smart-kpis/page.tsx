@@ -13,14 +13,23 @@ type Product = {
 
 type DailySale = {
   product_id: string;
-  qty_sold_kg: number | null;
+  quantity_kg: number | null;
   sale_date: string;
 };
 
 type RecommendedAction = {
+  product_id: string;
+  product_name: string;
   title: string;
-  message: string;
+  reason: string;
+  metric: string;
+  impact: string;
+  action: string;
+  timeframe: string;
+  priority: "Low" | "Medium" | "High" | "Critical";
 };
+
+const ANALYSIS_DAYS = 30;
 
 function safeNum(v: unknown) {
   const n = Number(v ?? 0);
@@ -39,157 +48,19 @@ function formatMoney(value: number) {
   return `₹ ${value.toLocaleString("en-IN")}`;
 }
 
-function getRecommendedActions({
-  slowMovingProduct,
-  fastMovingProduct,
-  highestRiskProduct,
-  mostValuableProduct,
-  reorderSoonProduct,
-  inventoryConcentrationProduct,
-}: {
-  slowMovingProduct: {
-    name: string;
-    avgDailySales: number;
-  } | null;
-  fastMovingProduct: {
-    name: string;
-    avgDailySales: number;
-  } | null;
-  highestRiskProduct: {
-    name: string;
-    isDeadStock: boolean;
-    isOverStock: boolean;
-    isLowStock: boolean;
-    isCriticalDoi: boolean;
-  } | null;
-  mostValuableProduct: {
-    name: string;
-    value: number;
-    avgDailySales: number;
-    isDeadStock: boolean;
-    isOverStock: boolean;
-    concentrationPct: number;
-  } | null;
-  reorderSoonProduct: {
-    name: string;
-    doi: number | null;
-  } | null;
-  inventoryConcentrationProduct: {
-    name: string;
-    concentrationPct: number;
-    avgDailySales: number;
-    isDeadStock: boolean;
-    isOverStock: boolean;
-  } | null;
-}): RecommendedAction[] {
-  const actions: RecommendedAction[] = [];
-
-  if (mostValuableProduct) {
-    if (mostValuableProduct.isDeadStock) {
-      actions.push({
-        title: "Urgent capital recovery needed",
-        message: `${mostValuableProduct.name} holds high inventory value but is not moving. Prioritize clearance, discounting, or faster sales conversion.`,
-      });
-    } else if (mostValuableProduct.isOverStock) {
-      actions.push({
-        title: "Slow next purchase cycle",
-        message: `${mostValuableProduct.name} carries high capital and is already overstocked. Avoid adding more stock until movement improves.`,
-      });
-    } else if (mostValuableProduct.avgDailySales > 0) {
-      actions.push({
-        title: "Maintain strategic inventory",
-        message: `${mostValuableProduct.name} holds high inventory value, but active sales support the investment. Continue stocking carefully and monitor demand regularly.`,
-      });
-    } else {
-      actions.push({
-        title: "Review capital allocation",
-        message: `${mostValuableProduct.name} holds the highest inventory value. Review whether this capital level is justified by current demand.`,
-      });
-    }
-  }
-
-  if (slowMovingProduct) {
-    actions.push({
-      title: "Push sales for slow-moving product",
-      message: `${slowMovingProduct.name} is currently the slowest moving active product. Consider discounting, offers, or better sales focus to improve turnover.`,
-    });
-  }
-if (highestRiskProduct) {
-  if (highestRiskProduct.isDeadStock) {
-    actions.push({
-      title: "Clear dead stock urgently",
-      message: `${highestRiskProduct.name} is tying up capital without movement. Prioritize clearance or discounting.`,
-    });
-  } else if (highestRiskProduct.isOverStock) {
-    actions.push({
-      title: "Reduce excess stock pressure",
-      message: `${highestRiskProduct.name} is currently overstocked. Slow the next purchase cycle until stock normalizes.`,
-    });
-  } else if (highestRiskProduct.isLowStock) {
-    actions.push({
-      title: "Prevent stockout risk",
-      message: `${highestRiskProduct.name} is running low. Review replenishment timing soon.`,
-    });
-  } else if (highestRiskProduct.isCriticalDoi) {
-    actions.push({
-      title: "Protect short inventory coverage",
-      message: `${highestRiskProduct.name} has critical inventory coverage. Replenishment planning should be prioritized.`,
-    });
-  } else {
-    actions.push({
-      title: "Monitor capital-heavy inventory",
-      message: `${highestRiskProduct.name} currently carries high capital exposure in inventory. Demand may support this position, but concentration and stock value should still be reviewed regularly.`,
-    });
+function getPriorityBadge(priority: RecommendedAction["priority"]) {
+  switch (priority) {
+    case "Critical":
+      return "bg-red-100 text-red-800 border-red-200";
+    case "High":
+      return "bg-orange-100 text-orange-800 border-orange-200";
+    case "Medium":
+      return "bg-amber-100 text-amber-800 border-amber-200";
+    default:
+      return "bg-slate-100 text-slate-700 border-slate-200";
   }
 }
 
-  if (reorderSoonProduct && reorderSoonProduct.doi !== null) {
-    actions.push({
-      title: "Prepare reorder plan",
-      message: `${reorderSoonProduct.name} may require restocking soon with only ${reorderSoonProduct.doi.toFixed(
-        1
-      )} days of inventory left. Align supplier readiness and expected demand.`,
-    });
-  } else {
-    actions.push({
-      title: "Reorder status",
-      message: "No urgent reorder signals detected right now.",
-    });
-  }
-
-  if (
-    inventoryConcentrationProduct &&
-    inventoryConcentrationProduct.concentrationPct >= 40
-  ) {
-    if (
-      inventoryConcentrationProduct.avgDailySales > 0 &&
-      !inventoryConcentrationProduct.isDeadStock
-    ) {
-      actions.push({
-        title: "High concentration, but demand-supported",
-        message: `${inventoryConcentrationProduct.name} accounts for ${inventoryConcentrationProduct.concentrationPct.toFixed(
-          1
-        )}% of total inventory value. Current movement supports this concentration, but it should still be monitored carefully.`,
-      });
-    } else {
-      actions.push({
-        title: "Reduce concentration exposure",
-        message: `${inventoryConcentrationProduct.name} accounts for ${inventoryConcentrationProduct.concentrationPct.toFixed(
-          1
-        )}% of total inventory value. Consider diversifying capital across more products.`,
-      });
-    }
-  }
-
-  if (fastMovingProduct) {
-    actions.push({
-      title: "Protect fast-moving availability",
-      message: `${fastMovingProduct.name} is your fastest moving product. Keep supply continuity strong to avoid missed sales opportunities.`,
-    });
-  }
-
-  return actions;
-}
 export default function SmartKpisPage() {
   const [products, setProducts] = useState<Product[]>([]);
   const [sales, setSales] = useState<DailySale[]>([]);
@@ -217,12 +88,12 @@ export default function SmartKpisPage() {
     setProducts((prodData ?? []) as Product[]);
 
     const from = new Date();
-    from.setDate(from.getDate() - 6);
+    from.setDate(from.getDate() - (ANALYSIS_DAYS - 1));
     const fromISO = isoDate(from);
 
     const { data: salesData, error: salesError } = await supabase
-      .from("daily_sales")
-      .select("product_id, qty_sold_kg, sale_date")
+      .from("sales")
+      .select("product_id, quantity_kg, sale_date")
       .gte("sale_date", fromISO);
 
     if (salesError) {
@@ -240,22 +111,22 @@ export default function SmartKpisPage() {
 
     for (const s of sales) {
       const prev = sumByProduct.get(s.product_id) ?? 0;
-      sumByProduct.set(s.product_id, prev + safeNum(s.qty_sold_kg));
+      sumByProduct.set(s.product_id, prev + safeNum(s.quantity_kg));
     }
 
     const rows = products.map((p) => {
       const stock = safeNum(p.stock_kg);
       const pricePerKg = safeNum(p.price_per_kg);
       const threshold = safeNum(p.low_stock_threshold);
-      const totalSales7d = sumByProduct.get(p.id) ?? 0;
-      const avgDailySales = totalSales7d / 7;
+      const totalSalesWindow = sumByProduct.get(p.id) ?? 0;
+      const avgDailySales = totalSalesWindow / ANALYSIS_DAYS;
       const value = stock * pricePerKg;
       const doi = avgDailySales > 0 ? stock / avgDailySales : null;
       const concentrationPct = 0;
 
       const isDeadStock = avgDailySales === 0 && stock > 0;
       const isOverStock = stock > 5000;
-      const isLowStock = stock <= threshold;
+      const isLowStock = threshold > 0 ? stock <= threshold : false;
       const isCriticalDoi = doi !== null && doi < 3;
       const isReorderSoon = doi !== null && doi < 5;
 
@@ -271,7 +142,7 @@ export default function SmartKpisPage() {
         stock,
         pricePerKg,
         threshold,
-        totalSales7d,
+        totalSalesWindow,
         avgDailySales,
         value,
         doi,
@@ -333,54 +204,129 @@ export default function SmartKpisPage() {
       inventoryConcentrationProduct,
     };
   }, [products, sales]);
-const recommendedActions = getRecommendedActions({
-  slowMovingProduct: derived.slowMovingProduct
-    ? {
-        name: derived.slowMovingProduct.name,
-        avgDailySales: derived.slowMovingProduct.avgDailySales,
+
+  const recommendedActions = useMemo<RecommendedAction[]>(() => {
+    const salesByProduct = new Map<string, number>();
+
+    for (const sale of sales) {
+      salesByProduct.set(
+        sale.product_id,
+        (salesByProduct.get(sale.product_id) ?? 0) +
+          Number(sale.quantity_kg ?? 0)
+      );
+    }
+
+    const recs: RecommendedAction[] = [];
+
+    for (const product of products) {
+      const stock = Number(product.stock_kg ?? 0);
+      const price = Number(product.price_per_kg ?? 0);
+  const value = stock * price;
+      const soldLastWindow = Number(salesByProduct.get(product.id) ?? 0);
+      const avgDailySales = soldLastWindow / ANALYSIS_DAYS;
+      const daysOfInventory =
+        avgDailySales > 0
+          ? Number((stock / avgDailySales).toFixed(1))
+          : Number.POSITIVE_INFINITY;
+
+      const baseReason = `Avg sales ${avgDailySales.toFixed(
+        2
+      )} kg/day in last ${ANALYSIS_DAYS} days`;
+
+     if (stock > 0 && soldLastWindow === 0) {
+  recs.push({
+    product_id: product.id,
+    product_name: product.name,
+    title: "Dead Stock (Zero Sales)",
+
+    reason: `${product.name} has no sales in last ${ANALYSIS_DAYS} days.`,
+
+    metric: `Blocked Value: ₹${value.toLocaleString("en-IN")}`,
+
+    impact: `Entire stock worth ₹${value.toLocaleString(
+      "en-IN"
+    )} is idle and not generating revenue.`,
+
+    action: `Urgently clear ${product.name} using heavy discount or bundle offers.`,
+
+    timeframe: "Immediate (within 7 days)",
+
+    priority: value > 200000 ? "Critical" : "High",
+  });
+  continue;
+}
+
+      if (avgDailySales > 0 && daysOfInventory < 7) {
+        const reorderQty = Math.max(0, Math.ceil(avgDailySales * 3));
+        recs.push({
+          product_id: product.id,
+          product_name: product.name,
+          title: "Fast Moving Product",
+          reason: `${baseReason}; current coverage ${daysOfInventory.toFixed(
+            1
+          )} days`,
+          metric: `DOI: ${daysOfInventory.toFixed(1)} days`,
+          impact: "Stock will deplete soon",
+          action: `Order approx ${reorderQty} kg within 3 days`,
+          timeframe: "3 days",
+          priority: "Critical",
+        });
+        continue;
       }
-    : null,
-  fastMovingProduct: derived.fastMovingProduct
-    ? {
-        name: derived.fastMovingProduct.name,
-        avgDailySales: derived.fastMovingProduct.avgDailySales,
+
+   if (avgDailySales > 0 && daysOfInventory > 90) {
+  recs.push({
+    product_id: product.id,
+    product_name: product.name,
+    title: "Overstock (Capital Risk)",
+
+    reason: `${product.name} has very slow movement with ${avgDailySales.toFixed(
+      2
+    )} kg/day and ${daysOfInventory.toFixed(1)} days of stock.`,
+
+    metric: `Stock Value: ₹${value.toLocaleString("en-IN")}`,
+
+    impact: `₹${value.toLocaleString(
+      "en-IN"
+    )} is locked in inventory and not generating returns.`,
+
+    action: `Stop purchasing ${product.name} and push sales using discount or offers.`,
+
+    timeframe: "7–14 days",
+
+    priority: value > 200000 ? "Critical" : "High",
+  });
+  continue;
+}
+
+      const slowSalesThreshold = 1.0;
+      if (avgDailySales < slowSalesThreshold && stock > avgDailySales * 14) {
+        recs.push({
+          product_id: product.id,
+          product_name: product.name,
+          title: "Slow Moving Product",
+          reason: `${baseReason}; stock ${stock} kg with low usage`,
+          metric: `DOI: ${
+            Number.isFinite(daysOfInventory)
+              ? daysOfInventory.toFixed(1)
+              : "∞"
+          } days`,
+          impact: "High holding cost with slow turnover",
+          action: "Reduce next purchase size and monitor for 14 days",
+          timeframe: "14 days",
+          priority: "Medium",
+        });
+        continue;
       }
-    : null,
-  highestRiskProduct: derived.highestRiskProduct
-    ? {
-        name: derived.highestRiskProduct.name,
-        isDeadStock: derived.highestRiskProduct.isDeadStock,
-        isOverStock: derived.highestRiskProduct.isOverStock,
-        isLowStock: derived.highestRiskProduct.isLowStock,
-        isCriticalDoi: derived.highestRiskProduct.isCriticalDoi,
-      }
-    : null,
-  mostValuableProduct: derived.mostValuableProduct
-    ? {
-        name: derived.mostValuableProduct.name,
-        value: derived.mostValuableProduct.value,
-        avgDailySales: derived.mostValuableProduct.avgDailySales,
-        isDeadStock: derived.mostValuableProduct.isDeadStock,
-        isOverStock: derived.mostValuableProduct.isOverStock,
-        concentrationPct: derived.mostValuableProduct.concentrationPct,
-      }
-    : null,
-  reorderSoonProduct: derived.reorderSoonProduct
-    ? {
-        name: derived.reorderSoonProduct.name,
-        doi: derived.reorderSoonProduct.doi,
-      }
-    : null,
-  inventoryConcentrationProduct: derived.inventoryConcentrationProduct
-    ? {
-        name: derived.inventoryConcentrationProduct.name,
-        concentrationPct: derived.inventoryConcentrationProduct.concentrationPct,
-        avgDailySales: derived.inventoryConcentrationProduct.avgDailySales,
-        isDeadStock: derived.inventoryConcentrationProduct.isDeadStock,
-        isOverStock: derived.inventoryConcentrationProduct.isOverStock,
-      }
-    : null,
+    }
+
+recs.sort((a, b) => {
+  const order = { Critical: 4, High: 3, Medium: 2, Low: 1 };
+  return order[b.priority] - order[a.priority];
 });
+
+return recs.slice(0, 3);
+  }, [products, sales]);
 
   return (
     <div>
@@ -390,7 +336,7 @@ const recommendedActions = getRecommendedActions({
             Smart KPIs
           </h1>
           <p className="mt-1 text-sm text-slate-500">
-            Product intelligence insights based on stock, value, risk, and 7-day
+            Product intelligence insights based on stock, value, risk, and {ANALYSIS_DAYS}-day
             sales behavior.
           </p>
         </div>
@@ -420,7 +366,7 @@ const recommendedActions = getRecommendedActions({
               ? formatKg(derived.fastMovingProduct.avgDailySales)
               : null
           }
-          sub="Highest average daily sales (7d)"
+          sub={`Highest average daily sales (${ANALYSIS_DAYS}d)`}
           tone="success"
         />
 
@@ -454,19 +400,19 @@ const recommendedActions = getRecommendedActions({
           title="Highest Risk Product"
           loading={loading}
           name={derived.highestRiskProduct?.name ?? null}
-       value={
-  derived.highestRiskProduct
-    ? derived.highestRiskProduct.isDeadStock
-      ? "Dead Stock"
-      : derived.highestRiskProduct.isOverStock
-        ? "Overstock"
-        : derived.highestRiskProduct.isLowStock
-          ? "Low Stock"
-          : derived.highestRiskProduct.isCriticalDoi
-            ? "Critical DOI"
-            : "High Value Exposure"
-    : null
-}
+          value={
+            derived.highestRiskProduct
+              ? derived.highestRiskProduct.isDeadStock
+                ? "Dead Stock"
+                : derived.highestRiskProduct.isOverStock
+                ? "Overstock"
+                : derived.highestRiskProduct.isLowStock
+                ? "Low Stock"
+                : derived.highestRiskProduct.isCriticalDoi
+                ? "Critical DOI"
+                : "High Value Exposure"
+              : null
+          }
           sub="Most operationally risky product"
           tone="danger"
         />
@@ -512,10 +458,10 @@ const recommendedActions = getRecommendedActions({
               loading
                 ? "Loading..."
                 : derived.mostValuableProduct
-                  ? `${derived.mostValuableProduct.name} holds ${formatMoney(
-                      derived.mostValuableProduct.value
-                    )} in inventory.`
-                  : "No data available."
+                ? `${derived.mostValuableProduct.name} holds ${formatMoney(
+                    derived.mostValuableProduct.value
+                  )} in inventory.`
+                : "No data available."
             }
           />
           <SummaryItem
@@ -524,30 +470,30 @@ const recommendedActions = getRecommendedActions({
               loading
                 ? "Loading..."
                 : derived.reorderSoonProduct
-                  ? `${derived.reorderSoonProduct.name} may need reorder soon with DOI of ${derived.reorderSoonProduct.doi?.toFixed(
-                      1
-                    )} days.`
-                  : "No urgent reorder signal right now."
+                ? `${derived.reorderSoonProduct.name} may need reorder soon with DOI of ${derived.reorderSoonProduct.doi?.toFixed(
+                    1
+                  )} days.`
+                : "No urgent reorder signal right now."
             }
           />
-      <SummaryItem
-  label="Biggest risk"
-  text={
-    loading
-      ? "Loading..."
-      : derived.highestRiskProduct
-        ? derived.highestRiskProduct.isDeadStock
-          ? `${derived.highestRiskProduct.name} currently has the highest risk due to dead stock and blocked inventory value.`
-          : derived.highestRiskProduct.isOverStock
-            ? `${derived.highestRiskProduct.name} currently has the highest risk due to overstock exposure.`
-            : derived.highestRiskProduct.isLowStock
-              ? `${derived.highestRiskProduct.name} currently has the highest risk due to low stock pressure.`
-              : derived.highestRiskProduct.isCriticalDoi
-                ? `${derived.highestRiskProduct.name} currently has the highest risk due to critical inventory coverage.`
-                : `${derived.highestRiskProduct.name} currently carries the highest capital exposure in inventory value.`
-        : "No risk insight available."
-  }
-/>
+          <SummaryItem
+            label="Biggest risk"
+            text={
+              loading
+                ? "Loading..."
+                : derived.highestRiskProduct
+                ? derived.highestRiskProduct.isDeadStock
+                  ? `${derived.highestRiskProduct.name} currently has the highest risk due to dead stock and blocked inventory value.`
+                  : derived.highestRiskProduct.isOverStock
+                  ? `${derived.highestRiskProduct.name} currently has the highest risk due to overstock exposure.`
+                  : derived.highestRiskProduct.isLowStock
+                  ? `${derived.highestRiskProduct.name} currently has the highest risk due to low stock pressure.`
+                  : derived.highestRiskProduct.isCriticalDoi
+                  ? `${derived.highestRiskProduct.name} currently has the highest risk due to critical inventory coverage.`
+                  : `${derived.highestRiskProduct.name} currently carries the highest capital exposure in inventory value.`
+                : "No risk insight available."
+            }
+          />
         </div>
       </div>
 
@@ -561,12 +507,15 @@ const recommendedActions = getRecommendedActions({
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">
               Loading recommended actions...
             </div>
+          ) : recommendedActions.length === 0 ? (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">
+              No recommended actions right now.
+            </div>
           ) : (
-            recommendedActions.map((action, index) => (
+            recommendedActions.map((action) => (
               <ActionItem
-                key={index}
-                title={action.title}
-                message={action.message}
+                key={`${action.product_id}-${action.title}`}
+                action={action}
               />
             ))
           )}
@@ -595,10 +544,10 @@ function InsightCard({
     tone === "danger"
       ? "ring-1 ring-red-200"
       : tone === "warning"
-        ? "ring-1 ring-amber-200"
-        : tone === "success"
-          ? "ring-1 ring-emerald-200"
-          : "ring-1 ring-slate-200";
+      ? "ring-1 ring-amber-200"
+      : tone === "success"
+      ? "ring-1 ring-emerald-200"
+      : "ring-1 ring-slate-200";
 
   return (
     <div className={`rounded-2xl border bg-white p-5 ${ring}`}>
@@ -630,16 +579,55 @@ function SummaryItem({
 }
 
 function ActionItem({
-  title,
-  message,
+  action,
 }: {
-  title: string;
-  message: string;
+  action: RecommendedAction;
 }) {
   return (
-    <div className="rounded-xl border border-blue-200 bg-blue-50 p-4">
-      <div className="text-sm font-semibold text-blue-900">{title}</div>
-      <div className="mt-2 text-sm text-blue-800">{message}</div>
+    <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <div className="text-sm font-semibold text-slate-900">
+            {action.title}: {action.product_name}
+          </div>
+          <div className="mt-1 text-sm text-slate-600">{action.reason}</div>
+        </div>
+
+        <span
+          className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${getPriorityBadge(
+            action.priority
+          )}`}
+        >
+          {action.priority}
+        </span>
+      </div>
+
+      <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="rounded-lg bg-white p-3">
+          <div className="text-xs font-medium uppercase tracking-wide text-slate-500">
+            Metric
+          </div>
+          <div className="mt-1 text-sm text-slate-800">{action.metric}</div>
+        </div>
+
+        <div className="rounded-lg bg-white p-3">
+          <div className="text-xs font-medium uppercase tracking-wide text-slate-500">
+            Impact
+          </div>
+          <div className="mt-1 text-sm text-slate-800">{action.impact}</div>
+        </div>
+
+        <div className="rounded-lg bg-white p-3 sm:col-span-2">
+          <div className="text-xs font-medium uppercase tracking-wide text-slate-500">
+            Action
+          </div>
+          <div className="mt-1 text-sm text-slate-800">{action.action}</div>
+        </div>
+      </div>
+
+      <div className="mt-3 text-xs font-medium text-slate-500">
+        Timeframe: {action.timeframe}
+      </div>
     </div>
   );
 }

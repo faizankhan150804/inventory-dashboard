@@ -18,12 +18,13 @@ type Product = {
   stock_kg: number | null;
   price_per_kg: number | null;
   low_stock_threshold: number | null;
+  created_at: string | null;
 };
 
 type Sale = {
-  product_id: string;
-  sale_date: string;
-  qty_sold_kg: number | null;
+  product_id: string | null;
+  sale_date: string | null;
+  quantity_kg: number | null;
 };
 
 type RiskCardProps = {
@@ -36,8 +37,8 @@ type RiskCardProps = {
   large?: boolean;
 };
 
-const OVERSTOCK_LIMIT = 5000;
-const DEAD_STOCK_DAYS = 7;
+const OVERSTOCK_DOI_LIMIT = 90;
+const DEAD_STOCK_DAYS = 30;
 const CRITICAL_DOI_LIMIT = 3;
 
 function formatCurrency(value: number) {
@@ -140,18 +141,18 @@ export default function StockRiskPage() {
       setError(null);
 
       const today = new Date();
-      const last7Days = new Date();
-      last7Days.setDate(today.getDate() - DEAD_STOCK_DAYS);
+      const last30Days = new Date();
+      last30Days.setDate(today.getDate() - DEAD_STOCK_DAYS + 1);
 
-      const startDate = last7Days.toISOString().split("T")[0];
+      const startDate = last30Days.toISOString().split("T")[0];
 
       const [productsResponse, salesResponse] = await Promise.all([
         supabase
           .from("products")
-          .select("id, name, stock_kg, price_per_kg, low_stock_threshold"),
+          .select("id, name, stock_kg, price_per_kg, low_stock_threshold, created_at"),
         supabase
-          .from("daily_sales")
-          .select("product_id, sale_date, qty_sold_kg")
+          .from("sales")
+          .select("product_id, sale_date, quantity_kg")
           .gte("sale_date", startDate),
       ]);
 
@@ -181,10 +182,11 @@ export default function StockRiskPage() {
     const salesByProduct = new Map<string, number>();
 
     for (const sale of sales) {
+      if (!sale.product_id) continue;
       const current = salesByProduct.get(sale.product_id) ?? 0;
       salesByProduct.set(
         sale.product_id,
-        current + Number(sale.qty_sold_kg ?? 0)
+        current + Number(sale.quantity_kg ?? 0)
       );
     }
 
@@ -229,16 +231,20 @@ export default function StockRiskPage() {
       const stock = Number(product.stock_kg ?? 0);
       const price = Number(product.price_per_kg ?? 0);
       const threshold = Number(product.low_stock_threshold ?? 0);
-      const soldLast7Days = Number(salesByProduct.get(product.id) ?? 0);
-      const avgDailySales = soldLast7Days / DEAD_STOCK_DAYS;
+      const soldLast30Days = Number(salesByProduct.get(product.id) ?? 0);
+      const avgDailySales = soldLast30Days / DEAD_STOCK_DAYS;
       const doi = avgDailySales > 0 ? stock / avgDailySales : null;
       const productValue = stock * price;
-
-      if (stock <= threshold) {
+      const createdAt = product.created_at ? new Date(product.created_at) : null;
+const ageDays =
+  createdAt !== null
+    ? (Date.now() - createdAt.getTime()) / (1000 * 60 * 60 * 24)
+    : null;
+      if (threshold > 0 && stock <= threshold) {
         lowStockCount += 1;
       }
 
-      if (stock > OVERSTOCK_LIMIT) {
+      if (doi !== null && doi > OVERSTOCK_DOI_LIMIT) {
         overStockCount += 1;
         overStockValue += productValue;
 
@@ -260,23 +266,23 @@ export default function StockRiskPage() {
         criticalDOICount += 1;
       }
 
-      if (soldLast7Days === 0) {
-        deadStockCount += 1;
-        deadStockValue += productValue;
+     if (soldLast30Days === 0 && ageDays !== null && ageDays >= 7) {
+  deadStockCount += 1;
+  deadStockValue += productValue;
 
-        const item = {
-          id: product.id,
-          name: product.name,
-          stock,
-          price,
-          doi,
-          value: productValue,
-          reason: "Dead Stock",
-        };
+  const item = {
+    id: product.id,
+    name: product.name,
+    stock,
+    price,
+    doi,
+    value: productValue,
+    reason: "Dead Stock",
+  };
 
-        deadStockProducts.push(item);
-        allRiskProducts.push(item);
-      }
+  deadStockProducts.push(item);
+  allRiskProducts.push(item);
+}
     }
 
     const totalRiskValue = deadStockValue + overStockValue;
@@ -381,7 +387,7 @@ export default function StockRiskPage() {
           <RiskCard
             title="Overstock Alerts"
             value={loading ? "—" : riskData.overStockCount}
-            subtitle={`Stock exceeds ${OVERSTOCK_LIMIT} kg limit`}
+            subtitle={`Coverage above ${OVERSTOCK_DOI_LIMIT} days`}
             badge={
               loading
                 ? "Loading"
@@ -591,7 +597,7 @@ export default function StockRiskPage() {
                 Overstock Product Names
               </h4>
               <p className="mt-1 text-sm text-slate-600">
-                Products crossing {OVERSTOCK_LIMIT} kg stock limit.
+                Products with inventory coverage above {OVERSTOCK_DOI_LIMIT} days.
               </p>
             </div>
 
@@ -610,7 +616,7 @@ export default function StockRiskPage() {
                     key={`${item.id}-over-${index}`}
                     className="flex items-center justify-between px-5 py-4"
                   >
-                                       <div>
+                    <div>
                       <p className="font-medium text-slate-900">{item.name}</p>
                       <p className="text-sm text-slate-600">
                         Stock: {item.stock} kg · Value:{" "}
@@ -628,7 +634,6 @@ export default function StockRiskPage() {
         </div>
       </div>
 
-      {/* Smart KPI Link */}
       <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-800">
         <p>
           Need help deciding what action to take?{" "}

@@ -4,10 +4,12 @@ import { useState } from "react";
 import InventoryHealth from "./InventoryHealth";
 import InventoryValue from "./InventoryValue";
 import StockRisk from "./StockRisk";
+import DemandIntelligence from "./DemandIntelligence";
+import ProfitabilityKPIs from "./ProfitabilityKPIs";
 
 export default function KpiEnginePage() {
   const [activeTab, setActiveTab] = useState<
-    "health" | "value" | "risk"
+    "health" | "value" | "risk" | "demand" | "profitability"
   >("health");
 
   return (
@@ -52,12 +54,36 @@ export default function KpiEnginePage() {
         >
           Stock Risk
         </button>
+
+        <button
+          onClick={() => setActiveTab("demand")}
+          className={`rounded-xl px-5 py-2.5 text-sm font-medium transition ${
+            activeTab === "demand"
+              ? "bg-blue-600 text-white"
+              : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+          }`}
+        >
+          Demand Intelligence
+        </button>
+
+        <button
+          onClick={() => setActiveTab("profitability")}
+          className={`rounded-xl px-5 py-2.5 text-sm font-medium transition ${
+            activeTab === "profitability"
+              ? "bg-blue-600 text-white"
+              : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+          }`}
+        >
+          Profitability
+        </button>
       </div>
 
       <div className="mt-6">
         {activeTab === "health" && <InventoryHealth />}
         {activeTab === "value" && <InventoryValue />}
         {activeTab === "risk" && <StockRisk />}
+        {activeTab === "demand" && <DemandIntelligence />}
+        {activeTab === "profitability" && <ProfitabilityKPIs />}
       </div>
     </div>
   );
