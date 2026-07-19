@@ -12,6 +12,7 @@ const nav = [
   { href: "/orders", label: "Orders" },
   { href: "/analytics", label: "Analytics" },
   { href: "/settings", label: "Settings" },
+  { href: "/market-intelligence", label: "Market Intelligence" },
 ];
 
 type DashboardShellProps = {

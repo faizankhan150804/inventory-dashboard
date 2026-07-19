@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
-import { recalculateOrderPayment } from "../../../lib/recalculateOrderPayment"; // change path if needed
+ // change path if needed
 
 
 type Order = {
@@ -124,9 +124,11 @@ export default function OrdersPage() {
   const [pageError, setPageError] = useState<string | null>(null);
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
-
+  const [activeTab, setActiveTab] = useState("ALL");
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [selectedOrder, setSelectedOrder] = useState<OrderCard | null>(null);
+  const [showOrderDetailsModal, setShowOrderDetailsModal] = useState(false);
+  const [openActionsId, setOpenActionsId] = useState<string | null>(null);
   const [paymentAmount, setPaymentAmount] = useState("");
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("CASH");
   const [paymentNotes, setPaymentNotes] = useState("");
@@ -134,7 +136,10 @@ export default function OrdersPage() {
   const [showPaymentHistoryModal, setShowPaymentHistoryModal] = useState(false);
   const [paymentHistory, setPaymentHistory] = useState<PaymentRow[]>([]);
   const [paymentHistoryLoading, setPaymentHistoryLoading] = useState(false);
-
+  const [paymentFilter, setPaymentFilter] = useState("ALL");
+const [statusFilter, setStatusFilter] = useState("ALL");
+const [fromDate, setFromDate] = useState("");
+const [toDate, setToDate] = useState("");
   const loadOrders = async () => {
     try {
       setLoading(true);
@@ -230,20 +235,58 @@ export default function OrdersPage() {
     }
   };
 
-  const filteredOrders = useMemo(() => {
-    if (!searchTerm.trim()) return orders;
+ const filteredOrders = useMemo(() => {
+  let result = orders;
 
-    return orders.filter((order) => {
-      const q = searchTerm.toLowerCase();
+  if (activeTab === "PENDING") {
+    result = result.filter(
+      (order) => Number(order.paid_amount ?? 0) === 0 && Number(order.due_amount ?? 0) > 0
+    );
+  }
 
-      return (
-        order.customerName.toLowerCase().includes(q) ||
-        (order.order_number || "").toLowerCase().includes(q) ||
-        order.normalizedStatus.toLowerCase().includes(q) ||
-        order.normalizedPaymentStatus.toLowerCase().includes(q)
-      );
+  if (activeTab === "PARTIAL") {
+    result = result.filter((order) => {
+      const paid = Number(order.paid_amount ?? 0);
+      const due = Number(order.due_amount ?? 0);
+      return paid > 0 && due > 0;
     });
-  }, [orders, searchTerm]);
+  }
+
+  if (activeTab === "PAID") {
+    result = result.filter((order) => Number(order.due_amount ?? 0) <= 0);
+  }
+
+  if (activeTab === "DELIVERED") {
+    result = result.filter((order) => order.normalizedStatus === "DELIVERED");
+  }
+
+  if (activeTab === "CANCELLED") {
+    result = result.filter((order) => order.normalizedStatus === "CANCELLED");
+  }
+  if (activeTab === "OVERDUE") {
+  result = result.filter((order) => isOverdueOrder(order));
+}
+
+  if (!searchTerm.trim()) return result;
+
+  const q = searchTerm.toLowerCase();
+
+  return result.filter((order) => {
+    const itemNames = order.items
+      .map((item) => item.productName)
+      .join(" ")
+      .toLowerCase();
+
+    return (
+      order.customerName.toLowerCase().includes(q) ||
+      (order.order_number || "").toLowerCase().includes(q) ||
+      order.id.toLowerCase().includes(q) ||
+      order.normalizedStatus.toLowerCase().includes(q) ||
+      order.normalizedPaymentStatus.toLowerCase().includes(q) ||
+      itemNames.includes(q)
+    );
+  });
+}, [orders, searchTerm, activeTab]);
 
   useEffect(() => {
     loadOrders();
@@ -324,23 +367,25 @@ const handleAddPayment = async () => {
 
   try {
     setSavingPayment(true);
+const response = await fetch("/api/payments", {
+  method: "POST",
+  headers: {
+    "Content-Type": "application/json",
+  },
+  body: JSON.stringify({
+    order_id: selectedOrder.id,
+    customer_id: selectedOrder.customer_id,
+    amount,
+    payment_method: paymentMethod,
+  }),
+});
 
-    const { error: paymentInsertError } = await supabase
-      .from("payments")
-      .insert({
-        order_id: selectedOrder.id,
-        customer_id: selectedOrder.customer_id,
-        amount,
-        payment_method: paymentMethod,
-        payment_date: new Date().toISOString().slice(0, 10),
-      });
+const result = await response.json();
 
-    if (paymentInsertError) {
-      alert("Failed to save payment: " + paymentInsertError.message);
-      return;
-    }
-
-    await recalculateOrderPayment(selectedOrder.id);
+if (!response.ok) {
+  alert(result.error || "Failed to save payment");
+  return;
+}
     await loadOrders();
     closePaymentModal();
     alert("Payment added successfully.");
@@ -367,124 +412,59 @@ const handleAddPayment = async () => {
       setActionLoadingId(orderId);
 
       if (newStatus === "DELIVERED") {
-        const { data: currentOrder, error: currentOrderError } = await supabase
-          .from("orders")
-          .select("id, status, customer_id, order_date")
-          .eq("id", orderId)
-          .single();
+  const response = await fetch(`/api/orders/${orderId}/deliver`, {
+    method: "POST",
+  });
 
-        if (currentOrderError || !currentOrder) {
-          alert("Failed to fetch current order status.");
-          return;
-        }
+  const result = await response.json();
 
-        const dbStatus = (currentOrder.status ?? "").trim().toUpperCase();
-
-        if (dbStatus === "DELIVERED") {
-          alert("This order is already delivered.");
-          return;
-        }
-
-        const { data: orderItems, error: orderItemsError } = await supabase
-          .from("order_items")
-          .select("product_id, quantity, price")
-          .eq("order_id", orderId);
-
-        if (orderItemsError || !orderItems) {
-          alert("Failed to fetch order items.");
-          return;
-        }
-
-        for (const item of orderItems) {
-          const qty = Number(item.quantity ?? 0);
-          const price = Number(item.price ?? 0);
-
-          if (!item.product_id || qty <= 0) continue;
-
-          const { data: existingSale, error: existingSaleError } = await supabase
-            .from("sales")
-            .select("id")
-            .eq("order_id", orderId)
-            .eq("product_id", item.product_id)
-            .eq("sale_source", "app")
-            .maybeSingle();
-
-          if (existingSaleError) {
-            alert("Failed to check existing app sales.");
-            return;
-          }
-
-          if (!existingSale) {
-            const { error: insertSaleError } = await supabase.from("sales").insert([
-              {
-                customer_id: currentOrder.customer_id,
-                product_id: item.product_id,
-                sale_date:
-                  currentOrder.order_date ||
-                  new Date().toISOString().slice(0, 10),
-                quantity_kg: qty,
-                selling_price_per_kg: price,
-                sale_source: "app",
-                order_id: orderId,
-                notes: "Auto-created from delivered app order",
-              },
-            ]);
-
-            if (insertSaleError) {
-              alert(`Failed to create app sale: ${insertSaleError.message}`);
-              return;
-            }
-          }
-        }
-
-        const { error: rpcError } = await supabase.rpc(
-          "mark_order_delivered_once",
-          {
-            p_order_id: orderId,
-          }
-        );
-
-        if (rpcError) {
-          alert("Failed to process delivery: " + rpcError.message);
-          return;
-        }
-
-        await loadOrders();
-        alert("Order delivered successfully");
-        return;
-      }
-
-     
-        if (newStatus === "CANCELLED") {
-  const { error: cancelError } = await supabase.rpc(
-    "cancel_order_release_stock",
-    {
-      p_order_id: orderId,
-    }
-  );
-
-  if (cancelError) {
-    alert("Failed to cancel order: " + cancelError.message);
+  if (!response.ok) {
+    alert(result.error || "Failed to deliver order");
     return;
   }
 
   await loadOrders();
-  alert("Order cancelled and reserved stock released.");
+  alert("Order delivered successfully");
   return;
 }
-const { error } = await supabase
-  .from("orders")
-  .update({
-    status: newStatus,
-    is_seen_by_admin: true,
-  })
-  .eq("id", orderId);
+
+     
+ if (newStatus === "CANCELLED") {
+  const response = await fetch(`/api/orders/${orderId}/cancel`, {
+    method: "POST",
+  });
+
+  const result = await response.json();
+
+  if (!response.ok) {
+    alert(result.error || "Failed to cancel order");
+    return;
+  }
+
+  await loadOrders();
+  alert("Order cancelled successfully");
+  return;
+}
+const response = await fetch(`/api/orders/${orderId}/status`, {
+  method: "PATCH",
+  headers: {
+    "Content-Type": "application/json",
+  },
+  body: JSON.stringify({ status: newStatus }),
+});
+
+const result = await response.json();
+
+if (!response.ok) {
+  alert(result.error || "Failed to update order status");
+  return;
+}
+
+await loadOrders();
+alert(`Order updated to ${newStatus}`);
 
 
-      if (error) {
-        alert("Failed to update order status: " + error.message);
-        return;
-      }
+      
 
       await loadOrders();
       alert(`Order updated to ${newStatus}`);
@@ -496,136 +476,234 @@ const { error } = await supabase
     }
   };
 
-  const summary = useMemo(() => {
-    const totalOrders = orders.length;
-    const newOrders = orders.filter(
-      (order) => order.normalizedStatus === "NEW"
-    ).length;
-    const confirmedOrders = orders.filter(
-      (order) => order.normalizedStatus === "CONFIRMED"
-    ).length;
-    const processingOrders = orders.filter(
-      (order) => order.normalizedStatus === "PROCESSING"
-    ).length;
-    const deliveredOrders = orders.filter(
-      (order) => order.normalizedStatus === "DELIVERED"
-    ).length;
-    const cancelledOrders = orders.filter(
-      (order) => order.normalizedStatus === "CANCELLED"
-    ).length;
+  function isOverdueOrder(order: OrderCard) {
+  const due = Number(order.due_amount ?? 0);
 
-    return {
-      totalOrders,
-      newOrders,
-      confirmedOrders,
-      processingOrders,
-      deliveredOrders,
-      cancelledOrders,
-    };
-  }, [orders]);
+  if (due <= 0) return false;
+  if (order.normalizedStatus === "CANCELLED") return false;
 
-  const renderActionButtons = (order: OrderCard) => {
-    const status = order.normalizedStatus;
+  const orderDate = new Date(order.order_date || order.created_at);
+  const today = new Date();
 
-    return (
-      <div className="flex min-w-[120px] flex-col gap-2">
-  <button
-    type="button"
-    onClick={() => openPaymentHistoryModal(order)}
-    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700"
-  >
-    View Payments
-  </button>
+  const diffDays =
+    (today.getTime() - orderDate.getTime()) / (1000 * 60 * 60 * 24);
 
-  <button
-    type="button"
-    onClick={() => openPaymentModal(order)}
-    className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white"
-  >
-    Add Payment
-  </button>
+  return diffDays > 7;
+}
+   const summary = useMemo(() => {
+  const totalOrders = orders.length;
 
-        {status === "NEW" && (
-          <>
-            <button
-              type="button"
-              onClick={() => updateOrderStatus(order.id, status, "CONFIRMED")}
-              disabled={actionLoadingId === order.id}
-              className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60"
-            >
-              {actionLoadingId === order.id ? "Updating..." : "Confirm"}
-            </button>
+  const totalAmount = orders.reduce(
+    (sum, order) => sum + Number(order.total_amount ?? 0),
+    0
+  );
 
-            <button
-              type="button"
-              onClick={() => updateOrderStatus(order.id, status, "CANCELLED")}
-              disabled={actionLoadingId === order.id}
-              className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60"
-            >
-              {actionLoadingId === order.id ? "Updating..." : "Cancel"}
-            </button>
-          </>
-        )}
+  const totalPaid = orders.reduce(
+    (sum, order) => sum + Number(order.paid_amount ?? 0),
+    0
+  );
 
-        {status === "CONFIRMED" && (
-          <>
-            <button
-              type="button"
-              onClick={() => updateOrderStatus(order.id, status, "PROCESSING")}
-              disabled={actionLoadingId === order.id}
-              className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60"
-            >
-              {actionLoadingId === order.id ? "Updating..." : "Processing"}
-            </button>
+  const totalDue = orders.reduce(
+    (sum, order) => sum + Number(order.due_amount ?? 0),
+    0
+  );
 
-            <button
-              type="button"
-              onClick={() => updateOrderStatus(order.id, status, "DELIVERED")}
-              disabled={actionLoadingId === order.id}
-              className="rounded-lg bg-green-600 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60"
-            >
-              {actionLoadingId === order.id ? "Updating..." : "Delivered"}
-            </button>
+  const pendingPayments = orders.filter(
+    (order) => Number(order.paid_amount ?? 0) === 0 && Number(order.due_amount ?? 0) > 0
+  ).length;
 
-            <button
-              type="button"
-              onClick={() => updateOrderStatus(order.id, status, "CANCELLED")}
-              disabled={actionLoadingId === order.id}
-              className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60"
-            >
-              {actionLoadingId === order.id ? "Updating..." : "Cancel"}
-            </button>
-          </>
-        )}
+  const partialPayments = orders.filter((order) => {
+    const paid = Number(order.paid_amount ?? 0);
+    const due = Number(order.due_amount ?? 0);
+    return paid > 0 && due > 0;
+  }).length;
 
-        {status === "PROCESSING" && (
-          <>
-            <button
-              type="button"
-              onClick={() => updateOrderStatus(order.id, status, "DELIVERED")}
-              disabled={actionLoadingId === order.id}
-              className="rounded-lg bg-green-600 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60"
-            >
-              {actionLoadingId === order.id ? "Updating..." : "Delivered"}
-            </button>
+  const paidOrders = orders.filter(
+    (order) => Number(order.due_amount ?? 0) <= 0
+  ).length;
 
-            <button
-              type="button"
-              onClick={() => updateOrderStatus(order.id, status, "CANCELLED")}
-              disabled={actionLoadingId === order.id}
-              className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60"
-            >
-              {actionLoadingId === order.id ? "Updating..." : "Cancel"}
-            </button>
-          </>
-        )}
+  const deliveredOrders = orders.filter(
+    (order) => order.normalizedStatus === "DELIVERED"
+  ).length;
 
-        {(status === "DELIVERED" || status === "CANCELLED") && (
-          <span className="text-xs font-medium text-slate-500">No status actions</span>
-        )}
-      </div>
-    );
+  const cancelledOrders = orders.filter(
+    (order) => order.normalizedStatus === "CANCELLED"
+  ).length;
+  const overdueOrders = orders.filter((order) =>
+  isOverdueOrder(order)
+).length;
+
+  return {
+    totalOrders,
+    totalAmount,
+    totalPaid,
+    totalDue,
+    pendingPayments,
+    partialPayments,
+    paidOrders,
+    deliveredOrders,
+    cancelledOrders,
+    overdueOrders,
   };
+}, [orders]);
+
+const openOrderDetailsModal = (order: OrderCard) => {
+  setSelectedOrder(order);
+  setShowOrderDetailsModal(true);
+  setOpenActionsId(null);
+};
+
+const closeOrderDetailsModal = () => {
+  setShowOrderDetailsModal(false);
+  setSelectedOrder(null);
+};
+
+const handleStatusFromDropdown = (
+  order: OrderCard,
+  newStatus: string
+) => {
+
+
+
+  setOpenActionsId(null);
+  updateOrderStatus(order.id, order.normalizedStatus, newStatus);
+};
+const renderActionButtons = (order: OrderCard) => {
+  const status = order.normalizedStatus;
+  const isOpen = openActionsId === order.id;
+
+  return (
+    <div className="relative flex items-center gap-2">
+      <button
+        type="button"
+        onClick={() => openOrderDetailsModal(order)}
+        className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+      >
+        View
+      </button>
+
+      <button
+        type="button"
+        onClick={() => openPaymentModal(order)}
+        className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+      >
+        Payment
+      </button>
+
+      <button
+        type="button"
+        onClick={() => setOpenActionsId(isOpen ? null : order.id)}
+        className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+      >
+        ⋮
+      </button>
+
+      {isOpen && (
+        <div className="absolute right-0 top-9 z-30 w-44 rounded-xl border bg-white p-2 shadow-lg">
+          <button
+            type="button"
+            onClick={() => openPaymentHistoryModal(order)}
+            className="w-full rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-100"
+          >
+            View Payments
+          </button>
+
+          {status === "NEW" && (
+            <>
+              <button
+                type="button"
+                onClick={() => handleStatusFromDropdown(order, "CONFIRMED")}
+                className="w-full rounded-lg px-3 py-2 text-left text-xs font-medium text-blue-700 hover:bg-blue-50"
+              >
+                Confirm Order
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleStatusFromDropdown(order, "CANCELLED")}
+                className="w-full rounded-lg px-3 py-2 text-left text-xs font-medium text-red-700 hover:bg-red-50"
+              >
+                Cancel Order
+              </button>
+            </>
+          )}
+
+          {status === "CONFIRMED" && (
+            <>
+              <button
+                type="button"
+                onClick={() => handleStatusFromDropdown(order, "PROCESSING")}
+                className="w-full rounded-lg px-3 py-2 text-left text-xs font-medium text-amber-700 hover:bg-amber-50"
+              >
+                Mark Processing
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleStatusFromDropdown(order, "DELIVERED")}
+                className="w-full rounded-lg px-3 py-2 text-left text-xs font-medium text-green-700 hover:bg-green-50"
+              >
+                Mark Delivered
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleStatusFromDropdown(order, "CANCELLED")}
+                className="w-full rounded-lg px-3 py-2 text-left text-xs font-medium text-red-700 hover:bg-red-50"
+              >
+                Cancel Order
+              </button>
+            </>
+          )}
+
+          {status === "PROCESSING" && (
+            <>
+              <button
+                type="button"
+                onClick={() => handleStatusFromDropdown(order, "DELIVERED")}
+                className="w-full rounded-lg px-3 py-2 text-left text-xs font-medium text-green-700 hover:bg-green-50"
+              >
+                Mark Delivered
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleStatusFromDropdown(order, "CANCELLED")}
+                className="w-full rounded-lg px-3 py-2 text-left text-xs font-medium text-red-700 hover:bg-red-50"
+              >
+                Cancel Order
+              </button>
+            </>
+          )}
+
+          {(status === "DELIVERED" || status === "CANCELLED") && (
+            <p className="px-3 py-2 text-xs text-slate-400">
+              No status actions
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+  const tabs = [
+  { key: "ALL", label: "All Orders", count: summary.totalOrders },
+  { key: "PENDING", label: "Pending Payment", count: summary.pendingPayments },
+  { key: "PARTIAL", label: "Partial Payment", count: summary.partialPayments },
+  { key: "PAID", label: "Paid", count: summary.paidOrders },
+  { key: "OVERDUE", label: "Overdue", count: summary.overdueOrders },
+  { key: "DELIVERED", label: "Delivered", count: summary.deliveredOrders },
+  { key: "CANCELLED", label: "Cancelled", count: summary.cancelledOrders },
+];
+
+function getItemsText(order: OrderCard) {
+  if (!order.items.length) return "—";
+
+  return order.items
+    .map((item) => `${item.productName} (${item.quantity} kg)`)
+    .join(", ");
+}
+
 
   if (loading) {
     return (
@@ -668,48 +746,91 @@ const { error } = await supabase
         </div>
 
         <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-6">
-          <div className="rounded-2xl border bg-white p-5 shadow-sm">
-            <p className="text-sm text-slate-500">Total Orders</p>
-            <p className="mt-2 text-3xl font-bold text-slate-900">
-              {summary.totalOrders}
-            </p>
-          </div>
+  <div className="rounded-2xl border bg-white p-5 shadow-sm">
+    <p className="text-sm font-medium text-slate-500">Total Orders</p>
+    <p className="mt-2 text-3xl font-bold text-slate-900">{summary.totalOrders}</p>
+    <p className="mt-1 text-xs text-slate-500">All orders</p>
+  </div>
 
-          <div className="rounded-2xl border bg-white p-5 shadow-sm">
-            <p className="text-sm text-slate-500">New Orders</p>
-            <p className="mt-2 text-3xl font-bold text-blue-700">
-              {summary.newOrders}
-            </p>
-          </div>
+  <div className="rounded-2xl border bg-white p-5 shadow-sm">
+    <p className="text-sm font-medium text-slate-500">Total Amount</p>
+    <p className="mt-2 text-3xl font-bold text-slate-900">
+      {formatCurrency(summary.totalAmount)}
+    </p>
+    <p className="mt-1 text-xs text-slate-500">Order value</p>
+  </div>
 
-          <div className="rounded-2xl border bg-white p-5 shadow-sm">
-            <p className="text-sm text-slate-500">Confirmed Orders</p>
-            <p className="mt-2 text-3xl font-bold text-emerald-700">
-              {summary.confirmedOrders}
-            </p>
-          </div>
+  <div className="rounded-2xl border bg-white p-5 shadow-sm">
+    <p className="text-sm font-medium text-slate-500">Paid Amount</p>
+    <p className="mt-2 text-3xl font-bold text-emerald-700">
+      {formatCurrency(summary.totalPaid)}
+    </p>
+    <p className="mt-1 text-xs text-slate-500">{summary.paidOrders} paid orders</p>
+  </div>
 
-          <div className="rounded-2xl border bg-white p-5 shadow-sm">
-            <p className="text-sm text-slate-500">Processing Orders</p>
-            <p className="mt-2 text-3xl font-bold text-amber-700">
-              {summary.processingOrders}
-            </p>
-          </div>
+  <div className="rounded-2xl border bg-white p-5 shadow-sm">
+    <p className="text-sm font-medium text-slate-500">Due Amount</p>
+    <p className="mt-2 text-3xl font-bold text-red-600">
+      {formatCurrency(summary.totalDue)}
+    </p>
+    <p className="mt-1 text-xs text-slate-500">Pending collection</p>
+  </div>
 
-          <div className="rounded-2xl border bg-white p-5 shadow-sm">
-            <p className="text-sm text-slate-500">Delivered Orders</p>
-            <p className="mt-2 text-3xl font-bold text-green-700">
-              {summary.deliveredOrders}
-            </p>
-          </div>
+  <div className="rounded-2xl border bg-white p-5 shadow-sm">
+    <p className="text-sm font-medium text-slate-500">Pending Payments</p>
+    <p className="mt-2 text-3xl font-bold text-orange-600">
+      {summary.pendingPayments}
+    </p>
+    <p className="mt-1 text-xs text-slate-500">No payment received</p>
+  </div>
 
-          <div className="rounded-2xl border bg-white p-5 shadow-sm">
-            <p className="text-sm text-slate-500">Cancelled Orders</p>
-            <p className="mt-2 text-3xl font-bold text-red-700">
-              {summary.cancelledOrders}
-            </p>
-          </div>
-        </div>
+  <div className="rounded-2xl border bg-white p-5 shadow-sm">
+    <p className="text-sm font-medium text-slate-500">Partial Payments</p>
+    <p className="mt-2 text-3xl font-bold text-purple-600">
+      {summary.partialPayments}
+    </p>
+    <p className="mt-1 text-xs text-slate-500">Some amount received</p>
+  </div>
+  <div className="rounded-2xl border bg-white p-5 shadow-sm">
+  <p className="text-sm font-medium text-slate-500">Overdue</p>
+
+  <p className="mt-2 text-3xl font-bold text-red-700">
+    {summary.overdueOrders}
+  </p>
+
+  <p className="mt-1 text-xs text-slate-500">
+    Due for more than 7 days
+  </p>
+</div>
+</div>
+
+   <div className="mb-4 overflow-hidden rounded-2xl border bg-white shadow-sm">
+  <div className="flex flex-wrap items-center gap-2 border-b px-4 py-3">
+    {tabs.map((tab) => (
+      <button
+        key={tab.key}
+        type="button"
+        onClick={() => setActiveTab(tab.key)}
+        className={`rounded-xl px-4 py-2 text-sm font-semibold transition ${
+          activeTab === tab.key
+            ? "bg-blue-600 text-white"
+            : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+        }`}
+      >
+        {tab.label}
+        <span
+          className={`ml-2 rounded-full px-2 py-0.5 text-xs ${
+            activeTab === tab.key
+              ? "bg-white/20 text-white"
+              : "bg-white text-slate-600"
+          }`}
+        >
+          {tab.count}
+        </span>
+      </button>
+    ))}
+  </div>
+</div>
 
         {filteredOrders.length === 0 ? (
           <div className="rounded-2xl border bg-white p-8 text-center text-slate-600 shadow-sm">
@@ -719,213 +840,136 @@ const { error } = await supabase
           <div className="overflow-hidden rounded-2xl border bg-white shadow-sm">
             <div className="overflow-x-auto rounded-2xl">
               <table className="min-w-full text-sm">
-                <thead className="sticky top-0 z-10 bg-slate-100">
-                  <tr>
-                    <th className="border-b px-4 py-3 text-left font-semibold text-slate-700">
-                      S.No
-                    </th>
-                    <th className="border-b px-4 py-3 text-left font-semibold text-slate-700">
-                      Order No
-                    </th>
-                    <th className="border-b px-4 py-3 text-left font-semibold text-slate-700">
-                      Customer
-                    </th>
-                    <th className="border-b px-4 py-3 text-left font-semibold text-slate-700">
-                      Product
-                    </th>
-                    <th className="border-b px-4 py-3 text-left font-semibold text-slate-700">
-                      Qty
-                    </th>
-                    <th className="border-b px-4 py-3 text-left font-semibold text-slate-700">
-                      Price
-                    </th>
-                    <th className="border-b px-4 py-3 text-left font-semibold text-slate-700">
-                      Subtotal
-                    </th>
-                    <th className="border-b px-4 py-3 text-left font-semibold text-slate-700">
-                      Amount
-                    </th>
-                    <th className="border-b px-4 py-3 text-left font-semibold text-slate-700">
-                      Paid
-                    </th>
-                    <th className="border-b px-4 py-3 text-left font-semibold text-slate-700">
-                      Due
-                    </th>
-                    <th className="border-b px-4 py-3 text-left font-semibold text-slate-700">
-                      Payment
-                    </th>
-                    <th className="border-b px-4 py-3 text-left font-semibold text-slate-700">
-                      Status
-                    </th>
-                    <th className="border-b px-4 py-3 text-left font-semibold text-slate-700">
-                      Date
-                    </th>
-                    <th className="border-b px-4 py-3 text-left font-semibold text-slate-700">
-                      Seen
-                    </th>
-                    <th className="border-b px-4 py-3 text-left font-semibold text-slate-700">
-                      Actions
-                    </th>
-                  </tr>
-                </thead>
+               <thead className="sticky top-0 z-10 bg-slate-100">
+  <tr>
+    <th className="border-b px-4 py-3 text-left font-semibold text-slate-700">
+      S.No
+    </th>
+    <th className="border-b px-4 py-3 text-left font-semibold text-slate-700">
+      Order No
+    </th>
+    <th className="border-b px-4 py-3 text-left font-semibold text-slate-700">
+      Customer
+    </th>
+    <th className="border-b px-4 py-3 text-left font-semibold text-slate-700">
+      Items
+    </th>
+    <th className="border-b px-4 py-3 text-left font-semibold text-slate-700">
+      Amount
+    </th>
+    <th className="border-b px-4 py-3 text-left font-semibold text-slate-700">
+      Paid
+    </th>
+    <th className="border-b px-4 py-3 text-left font-semibold text-slate-700">
+      Due
+    </th>
+    <th className="border-b px-4 py-3 text-left font-semibold text-slate-700">
+      Payment
+    </th>
+    <th className="border-b px-4 py-3 text-left font-semibold text-slate-700">
+      Status
+    </th>
+    <th className="border-b px-4 py-3 text-left font-semibold text-slate-700">
+      Date
+    </th>
+    <th className="border-b px-4 py-3 text-left font-semibold text-slate-700">
+      Actions
+    </th>
+  </tr>
+</thead>
+<tbody>
+  {filteredOrders.map((order, orderIndex) => (
+    <tr
+      key={order.id}
+      className="align-top transition-colors hover:bg-slate-50"
+    >
+      <td className="border-b px-4 py-4 font-medium text-slate-600">
+        {orderIndex + 1}
+      </td>
 
-                <tbody>
-                  {filteredOrders.map((order, orderIndex) => {
-                    const items =
-                      order.items.length > 0
-                        ? order.items
-                        : [
-                            {
-                              id: `empty-${order.id}`,
-                              productName: "—",
-                              quantity: 0,
-                              price: 0,
-                              subtotal: 0,
-                            },
-                          ];
+      <td className="border-b px-4 py-4 font-semibold text-slate-900">
+        {order.order_number || order.id.slice(0, 8)}
+      </td>
 
-                    return items.map((item, index) => {
-                      const isFirstRow = index === 0;
-                      const rowSpanCount = items.length;
+      <td className="border-b px-4 py-4 text-slate-700">
+        {order.customerName}
+      </td>
 
-                      return (
-                        <tr
-                          key={`${order.id}-${item.id}`}
-                          className="align-top transition-colors hover:bg-slate-50"
-                        >
-                          {isFirstRow && (
-                            <td
-                              rowSpan={rowSpanCount}
-                              className="border-b px-4 py-4 font-medium text-slate-600"
-                            >
-                              {orderIndex + 1}
-                            </td>
-                          )}
+      <td className="border-b px-4 py-4">
+        {order.items.length === 0 ? (
+          <span className="text-slate-400">No items</span>
+        ) : (
+          <div className="space-y-2">
+            {order.items.map((item) => (
+              <div key={item.id} className="rounded-xl bg-slate-50 p-3">
+                <p className="font-semibold text-slate-900">
+                  {item.productName}
+                </p>
 
-                          {isFirstRow && (
-                            <td
-                              rowSpan={rowSpanCount}
-                              className="border-b px-4 py-4 font-semibold text-slate-900"
-                            >
-                              {order.order_number || "Order"}
-                            </td>
-                          )}
+                <p className="mt-1 text-xs text-slate-500">
+                  {item.quantity} kg × {formatCurrency(item.price)} ={" "}
+                  <span className="font-semibold text-slate-700">
+                    {formatCurrency(item.subtotal ?? 0)}
+                  </span>
+                </p>
+              </div>
+            ))}
+          </div>
+        )}
+      </td>
 
-                          {isFirstRow && (
-                            <td
-                              rowSpan={rowSpanCount}
-                              className="border-b px-4 py-4 text-slate-700"
-                            >
-                              {order.customerName}
-                            </td>
-                          )}
+      <td className="border-b px-4 py-4 font-semibold text-slate-900">
+        {formatCurrency(order.total_amount)}
+      </td>
 
-                          <td className="border-b px-4 py-4 font-medium text-slate-900">
-                            {item.productName}
-                          </td>
+      <td className="border-b px-4 py-4 font-semibold text-emerald-700">
+        {formatCurrency(order.paid_amount)}
+      </td>
 
-                          <td className="border-b px-4 py-4 text-slate-700">
-                            {item.productName === "—" ? "—" : `${item.quantity} kg`}
-                          </td>
+      <td className="border-b px-4 py-4 font-semibold text-red-600">
+        <div>
+          <p>{formatCurrency(order.due_amount)}</p>
 
-                          <td className="border-b px-4 py-4 text-slate-700">
-                            {item.productName === "—" ? "—" : formatCurrency(item.price)}
-                          </td>
+          {isOverdueOrder(order) && (
+            <span className="mt-1 inline-flex rounded-full bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-700">
+              Overdue
+            </span>
+          )}
+        </div>
+      </td>
 
-                          <td className="border-b px-4 py-4 text-slate-700">
-                            {item.productName === "—"
-                              ? "—"
-                              : formatCurrency(item.subtotal ?? 0)}
-                          </td>
+      <td className="border-b px-4 py-4 text-slate-700">
+        <span
+          className={`inline-flex rounded-full px-3 py-1 text-xs font-semibold ${getPaymentBadgeClasses(
+            order.normalizedPaymentStatus
+          )}`}
+        >
+          {order.normalizedPaymentStatus || "—"}
+        </span>
+      </td>
 
-                          {isFirstRow && (
-                            <td
-                              rowSpan={rowSpanCount}
-                              className="border-b px-4 py-4 font-semibold text-slate-900"
-                            >
-                              {formatCurrency(order.total_amount)}
-                            </td>
-                          )}
+      <td className="border-b px-4 py-4">
+        <span
+          className={`inline-flex rounded-full border px-3 py-1 text-xs font-semibold ${getStatusBadgeClasses(
+            order.normalizedStatus
+          )}`}
+        >
+          {order.normalizedStatus || "UNKNOWN"}
+        </span>
+      </td>
 
-                          {isFirstRow && (
-                            <td
-                              rowSpan={rowSpanCount}
-                              className="border-b px-4 py-4 font-semibold text-emerald-700"
-                            >
-                              {formatCurrency(order.paid_amount)}
-                            </td>
-                          )}
+      <td className="border-b px-4 py-4 text-slate-700">
+        {formatDate(order.order_date || order.created_at)}
+      </td>
 
-                          {isFirstRow && (
-                            <td
-                              rowSpan={rowSpanCount}
-                              className="border-b px-4 py-4 font-semibold text-red-600"
-                            >
-                              {formatCurrency(order.due_amount)}
-                            </td>
-                          )}
+     
 
-                          {isFirstRow && (
-                            <td
-                              rowSpan={rowSpanCount}
-                              className="border-b px-4 py-4 text-slate-700"
-                            >
-                              <span
-                                className={`inline-flex rounded-full px-3 py-1 text-xs font-semibold ${getPaymentBadgeClasses(
-                                  order.normalizedPaymentStatus
-                                )}`}
-                              >
-                                {order.normalizedPaymentStatus || "—"}
-                              </span>
-                            </td>
-                          )}
-
-                          {isFirstRow && (
-                            <td
-                              rowSpan={rowSpanCount}
-                              className="border-b px-4 py-4"
-                            >
-                              <span
-                                className={`inline-flex rounded-full border px-3 py-1 text-xs font-semibold ${getStatusBadgeClasses(
-                                  order.normalizedStatus
-                                )}`}
-                              >
-                                {order.normalizedStatus || "UNKNOWN"}
-                              </span>
-                            </td>
-                          )}
-
-                          {isFirstRow && (
-                            <td
-                              rowSpan={rowSpanCount}
-                              className="border-b px-4 py-4 text-slate-700"
-                            >
-                              {formatDate(order.order_date || order.created_at)}
-                            </td>
-                          )}
-
-                          {isFirstRow && (
-                            <td
-                              rowSpan={rowSpanCount}
-                              className="border-b px-4 py-4 text-slate-700"
-                            >
-                              {order.is_seen_by_admin ? "Yes" : "No"}
-                            </td>
-                          )}
-
-                          {isFirstRow && (
-                            <td
-                              rowSpan={rowSpanCount}
-                              className="border-b px-4 py-4"
-                            >
-                              {renderActionButtons(order)}
-                            </td>
-                          )}
-                        </tr>
-                      );
-                    });
-                  })}
-                </tbody>
+      <td className="border-b px-4 py-4">
+        {renderActionButtons(order)}
+      </td>
+    </tr>
+  ))}
+</tbody>
               </table>
             </div>
           </div>
@@ -1031,6 +1075,122 @@ const { error } = await supabase
             </div>
           </div>
         )}
+        {showOrderDetailsModal && selectedOrder && (
+  <div className="fixed inset-0 z-50 flex justify-end bg-black/40">
+    <div className="h-full w-full max-w-xl overflow-y-auto bg-white p-6 shadow-xl">
+      <div className="mb-6 flex items-start justify-between">
+        <div>
+          <h2 className="text-2xl font-bold text-slate-900">
+            Order Details
+          </h2>
+          <p className="mt-1 text-sm text-slate-500">
+            {selectedOrder.order_number || selectedOrder.id.slice(0, 8)}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={closeOrderDetailsModal}
+          className="rounded-lg border px-3 py-1.5 text-sm font-semibold text-slate-700"
+        >
+          Close
+        </button>
+      </div>
+
+      <div className="mb-5 rounded-2xl border bg-slate-50 p-4">
+        <p className="text-sm text-slate-500">Customer</p>
+        <p className="mt-1 text-lg font-bold text-slate-900">
+          {selectedOrder.customerName}
+        </p>
+      </div>
+
+      <div className="mb-5 grid grid-cols-3 gap-3">
+        <div className="rounded-2xl border bg-white p-4">
+          <p className="text-xs text-slate-500">Total</p>
+          <p className="mt-1 text-lg font-bold text-slate-900">
+            {formatCurrency(selectedOrder.total_amount)}
+          </p>
+        </div>
+
+        <div className="rounded-2xl border bg-white p-4">
+          <p className="text-xs text-slate-500">Paid</p>
+          <p className="mt-1 text-lg font-bold text-emerald-700">
+            {formatCurrency(selectedOrder.paid_amount)}
+          </p>
+        </div>
+
+        <div className="rounded-2xl border bg-white p-4">
+          <p className="text-xs text-slate-500">Due</p>
+          <p className="mt-1 text-lg font-bold text-red-600">
+            {formatCurrency(selectedOrder.due_amount)}
+          </p>
+        </div>
+      </div>
+
+      <div className="mb-5 grid grid-cols-2 gap-3">
+        <div className="rounded-2xl border bg-white p-4">
+          <p className="text-xs text-slate-500">Payment Status</p>
+          <span
+            className={`mt-2 inline-flex rounded-full px-3 py-1 text-xs font-semibold ${getPaymentBadgeClasses(
+              selectedOrder.normalizedPaymentStatus
+            )}`}
+          >
+            {selectedOrder.normalizedPaymentStatus || "—"}
+          </span>
+        </div>
+
+        <div className="rounded-2xl border bg-white p-4">
+          <p className="text-xs text-slate-500">Order Status</p>
+          <span
+            className={`mt-2 inline-flex rounded-full border px-3 py-1 text-xs font-semibold ${getStatusBadgeClasses(
+              selectedOrder.normalizedStatus
+            )}`}
+          >
+            {selectedOrder.normalizedStatus || "UNKNOWN"}
+          </span>
+        </div>
+      </div>
+
+      <div className="mb-5 rounded-2xl border bg-white">
+        <div className="border-b px-4 py-3">
+          <h3 className="font-bold text-slate-900">Items</h3>
+        </div>
+
+        <div className="divide-y">
+          {selectedOrder.items.length === 0 ? (
+            <p className="p-4 text-sm text-slate-500">No items found.</p>
+          ) : (
+            selectedOrder.items.map((item) => (
+              <div key={item.id} className="p-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="font-semibold text-slate-900">
+                      {item.productName}
+                    </p>
+                    <p className="mt-1 text-sm text-slate-500">
+                      {item.quantity} kg × {formatCurrency(item.price)}
+                    </p>
+                  </div>
+
+                  <p className="font-bold text-slate-900">
+                    {formatCurrency(item.subtotal ?? 0)}
+                  </p>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+
+      <div className="rounded-2xl border bg-white p-4">
+        <p className="text-xs text-slate-500">Order Date</p>
+        <p className="mt-1 font-semibold text-slate-900">
+          {formatDate(selectedOrder.order_date || selectedOrder.created_at)}
+        </p>
+      </div>
+    </div>
+  </div>
+)}
       </div>
     </div>
   );

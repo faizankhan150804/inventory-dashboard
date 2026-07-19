@@ -2,6 +2,9 @@ export type InventoryProductRow = {
   id: string;
   name: string | null;
   stock_kg: number | null;
+  stock_packets?: number | null;
+  packet_weight?: number | null;
+  weight_mode?: "variable" | "fixed" | null;
   low_stock_threshold: number | null;
   price_per_kg?: number | null;
   cost_price?: number | null;
@@ -22,8 +25,8 @@ export type InventoryHealthStatus =
   | "critical"
   | "low"
   | "healthy"
+  | "slow_moving"
   | "overstock"
-  | "no_sales_data"
   | "new_product";
 
 export type InventoryIntelligenceItem = {
@@ -59,6 +62,33 @@ function formatDate(date: Date) {
   return date.toISOString().slice(0, 10);
 }
 
+function isFixedProduct(product: InventoryProductRow) {
+  return (
+    String(product.weight_mode ?? "").toLowerCase().trim() === "fixed" &&
+    safeNumber(product.packet_weight) > 0
+  );
+}
+
+function getMovementMetrics(
+  product: InventoryProductRow,
+  avgDailySales30dKg: number
+) {
+  if (!isFixedProduct(product)) {
+    return {
+      movementPerDay: avgDailySales30dKg,
+      daysPerUnit: avgDailySales30dKg > 0 ? 1 / avgDailySales30dKg : null,
+    };
+  }
+
+  const packetWeight = safeNumber(product.packet_weight);
+  const packetsPerDay = packetWeight > 0 ? avgDailySales30dKg / packetWeight : 0;
+
+  return {
+    movementPerDay: packetsPerDay,
+    daysPerUnit: packetsPerDay > 0 ? 1 / packetsPerDay : null,
+  };
+}
+
 export function getInventoryDateRanges() {
   const today = new Date();
   const todayStr = formatDate(today);
@@ -91,7 +121,9 @@ export function computeInventoryIntelligence(params: {
     const pricePerKg = safeNumber(product.price_per_kg);
     const costPrice = safeNumber(product.cost_price);
 
-    const productSales = sales.filter((sale) => sale.product_id === product.id);
+    const productSales = sales.filter(
+      (sale) => String(sale.product_id ?? "").trim() === String(product.id).trim()
+    );
 
     const soldLast7Days = productSales
       .filter(
@@ -103,7 +135,9 @@ export function computeInventoryIntelligence(params: {
     const soldLast30Days = productSales
       .filter(
         (sale) =>
-          sale.sale_date && sale.sale_date >= start30 && sale.sale_date <= todayStr
+          sale.sale_date &&
+          sale.sale_date >= start30 &&
+          sale.sale_date <= todayStr
       )
       .reduce((sum, sale) => sum + safeNumber(sale.quantity_kg), 0);
 
@@ -113,28 +147,52 @@ export function computeInventoryIntelligence(params: {
     const daysOfInventory =
       avgDailySales30d > 0 ? round2(stockKg / avgDailySales30d) : null;
 
+    const movement = getMovementMetrics(product, avgDailySales30d);
+
     let healthStatus: InventoryHealthStatus = "healthy";
 
     const createdAt = product.created_at ? new Date(product.created_at) : null;
-const ageDays =
-  createdAt !== null
-    ? (new Date(todayStr).getTime() - createdAt.getTime()) /
-      (1000 * 60 * 60 * 24)
-    : null;
+    const ageDays =
+      createdAt !== null
+        ? (new Date(todayStr).getTime() - createdAt.getTime()) /
+          (1000 * 60 * 60 * 24)
+        : null;
 
-if (stockKg <= 0) {
-  healthStatus = "critical";
-} else if (ageDays !== null && ageDays < 7) {
+    if (stockKg <= 0) {
+      healthStatus = "critical";
+    } else if (ageDays !== null && ageDays < 7 && soldLast30Days === 0) {
   healthStatus = "new_product";
-} else if (soldLast30Days === 0) {
-  healthStatus = "no_sales_data";
-} else if (lowStockThreshold > 0 && stockKg <= lowStockThreshold) {
-  healthStatus = "low";
-} else if (daysOfInventory !== null && daysOfInventory > 90) {
-  healthStatus = "overstock";
-} else {
-  healthStatus = "healthy";
-}
+} 
+    else if (lowStockThreshold > 0 && stockKg <= lowStockThreshold * 0.5) {
+      healthStatus = "critical";
+    } else if (lowStockThreshold > 0 && stockKg <= lowStockThreshold) {
+      healthStatus = "low";
+    } else if (soldLast30Days === 0) {
+      healthStatus = "slow_moving";
+    } else if (isFixedProduct(product)) {
+      const daysPerPacket = movement.daysPerUnit;
+
+      if (
+        daysOfInventory !== null &&
+        daysOfInventory > 180 &&
+        daysPerPacket !== null &&
+        daysPerPacket > 5
+      ) {
+        healthStatus = "overstock";
+      } else if (daysPerPacket !== null && daysPerPacket > 5) {
+        healthStatus = "slow_moving";
+      } else {
+        healthStatus = "healthy";
+      }
+    } else {
+      if (daysOfInventory !== null && daysOfInventory > 180) {
+        healthStatus = "overstock";
+      } else if (daysOfInventory !== null && daysOfInventory > 60) {
+        healthStatus = "slow_moving";
+      } else {
+        healthStatus = "healthy";
+      }
+    }
 
     const safetyStock = avgDailySales30d * 7;
     const targetStockKg = avgDailySales30d * 21 + safetyStock;
@@ -148,18 +206,28 @@ if (stockKg <= 0) {
       reorderNeeded = false;
       reorderUrgency = "low";
       reorderReason =
-        "This item already has excess inventory compared to recent movement.";
+        "This item has excess inventory compared to recent movement.";
       reorderAction = "Do not reorder now. Focus on selling current stock.";
+    } else if (healthStatus === "slow_moving") {
+      reorderNeeded = false;
+      reorderUrgency = "low";
+      reorderReason = "This item is moving slowly based on recent sales.";
+      reorderAction = "Avoid reorder until movement improves.";
     } else if (stockKg <= 0) {
       reorderNeeded = true;
       reorderUrgency = "high";
       reorderReason = "Stock is fully exhausted.";
       reorderAction = "Reorder immediately to avoid missed sales.";
-    } else if (lowStockThreshold > 0 && stockKg <= lowStockThreshold) {
+    } else if (lowStockThreshold > 0 && stockKg <= lowStockThreshold * 0.5) {
       reorderNeeded = true;
       reorderUrgency = "high";
+      reorderReason = "Stock is critically below the safe threshold.";
+      reorderAction = "Reorder immediately.";
+    } else if (lowStockThreshold > 0 && stockKg <= lowStockThreshold) {
+      reorderNeeded = true;
+      reorderUrgency = "medium";
       reorderReason = "Stock is at or below low-stock threshold.";
-      reorderAction = "Reorder now to maintain safe stock.";
+      reorderAction = "Plan reorder soon to maintain safe stock.";
     } else if (daysOfInventory !== null && daysOfInventory <= 7) {
       reorderNeeded = true;
       reorderUrgency = "high";
@@ -170,11 +238,6 @@ if (stockKg <= 0) {
       reorderUrgency = "medium";
       reorderReason = `Current stock may last about ${daysOfInventory} days.`;
       reorderAction = "Plan reorder in the next purchase cycle.";
-    } else if (soldLast30Days === 0) {
-      reorderNeeded = false;
-      reorderUrgency = "low";
-      reorderReason = "No recent sales were found in the last 30 days.";
-      reorderAction = "Do not reorder until demand improves.";
     }
 
     const suggestedReorderKg = reorderNeeded

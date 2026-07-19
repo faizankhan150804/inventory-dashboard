@@ -8,20 +8,30 @@ import {
   IndianRupee,
   RefreshCw,
   ShieldAlert,
-  TimerReset,
+  TrendingDown,
 } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
+import {
+  computeInventoryIntelligence,
+  type InventoryHealthStatus,
+} from "@/lib/inventoryIntelligence";
+
+type WeightMode = "variable" | "fixed";
 
 type Product = {
   id: string;
   name: string;
   stock_kg: number | null;
+  stock_packets: number | null;
+  packet_weight: number | null;
+  weight_mode: WeightMode | null;
   price_per_kg: number | null;
   low_stock_threshold: number | null;
   created_at: string | null;
 };
 
 type Sale = {
+  id: string;
   product_id: string | null;
   sale_date: string | null;
   quantity_kg: number | null;
@@ -37,9 +47,10 @@ type RiskCardProps = {
   large?: boolean;
 };
 
-const OVERSTOCK_DOI_LIMIT = 90;
-const DEAD_STOCK_DAYS = 30;
-const CRITICAL_DOI_LIMIT = 3;
+function safeNum(v: unknown) {
+  const n = Number(v ?? 0);
+  return Number.isFinite(n) ? n : 0;
+}
 
 function formatCurrency(value: number) {
   return new Intl.NumberFormat("en-IN", {
@@ -52,6 +63,53 @@ function formatCurrency(value: number) {
 function formatDOI(value: number | null) {
   if (value === null || Number.isNaN(value)) return "—";
   return `${value.toFixed(1)} days`;
+}
+
+function isFixedProduct(product?: Product) {
+  return (
+    String(product?.weight_mode ?? "").toLowerCase().trim() === "fixed" &&
+    safeNum(product?.packet_weight) > 0
+  );
+}
+
+function formatStock(product?: Product, stockKgInput?: number) {
+  const stockKg = safeNum(stockKgInput ?? product?.stock_kg);
+
+  if (product && isFixedProduct(product)) {
+    const packetWeight = safeNum(product.packet_weight);
+    const packets = packetWeight > 0 ? stockKg / packetWeight : 0;
+
+    return (
+      <div>
+        <div className="font-medium text-slate-900">
+          {packets.toLocaleString("en-IN", { maximumFractionDigits: 2 })} packets
+        </div>
+        <div className="text-xs text-slate-500">
+          {stockKg.toLocaleString("en-IN")} kg total
+        </div>
+      </div>
+    );
+  }
+
+  return <span>{stockKg.toLocaleString("en-IN")} kg</span>;
+}
+
+function getRiskLabel(status: InventoryHealthStatus) {
+  if (status === "critical") return "Critical";
+  if (status === "low") return "Low Stock";
+  if (status === "slow_moving") return "Slow Moving";
+  if (status === "overstock") return "Overstock";
+  if (status === "new_product") return "New Product";
+  return "Healthy";
+}
+
+function getRiskBadgeClass(status: InventoryHealthStatus) {
+  if (status === "critical") return "bg-rose-100 text-rose-700";
+  if (status === "low") return "bg-amber-100 text-amber-700";
+  if (status === "slow_moving") return "bg-orange-100 text-orange-700";
+  if (status === "overstock") return "bg-amber-100 text-amber-700";
+  if (status === "new_product") return "bg-slate-100 text-slate-700";
+  return "bg-emerald-100 text-emerald-700";
 }
 
 function getCardStyles(tone: RiskCardProps["tone"] = "neutral") {
@@ -117,9 +175,8 @@ function RiskCard({
 
       <div className="space-y-2">
         <h3
-          className={`font-bold tracking-tight text-slate-900 ${
-            large ? "text-3xl" : "text-4xl"
-          }`}
+          className={`font-bold tracking-tight text-slate-900 ${large ? "text-3xl" : "text-4xl"
+            }`}
         >
           {value}
         </h3>
@@ -142,17 +199,18 @@ export default function StockRiskPage() {
 
       const today = new Date();
       const last30Days = new Date();
-      last30Days.setDate(today.getDate() - DEAD_STOCK_DAYS + 1);
-
+      last30Days.setDate(today.getDate() - 29);
       const startDate = last30Days.toISOString().split("T")[0];
 
       const [productsResponse, salesResponse] = await Promise.all([
         supabase
           .from("products")
-          .select("id, name, stock_kg, price_per_kg, low_stock_threshold, created_at"),
+          .select(
+            "id, name, stock_kg, stock_packets, packet_weight, weight_mode, price_per_kg, low_stock_threshold, created_at"
+          ),
         supabase
           .from("sales")
-          .select("product_id, sale_date, quantity_kg")
+          .select("id, product_id, sale_date, quantity_kg")
           .gte("sale_date", startDate),
       ]);
 
@@ -179,139 +237,72 @@ export default function StockRiskPage() {
   }, [loadData]);
 
   const riskData = useMemo(() => {
-    const salesByProduct = new Map<string, number>();
+    const intelligence = computeInventoryIntelligence({
+      products,
+      sales,
+    });
 
-    for (const sale of sales) {
-      if (!sale.product_id) continue;
-      const current = salesByProduct.get(sale.product_id) ?? 0;
-      salesByProduct.set(
-        sale.product_id,
-        current + Number(sale.quantity_kg ?? 0)
-      );
-    }
+    const productMap = new Map(products.map((p) => [String(p.id), p]));
 
-    let lowStockCount = 0;
-    let overStockCount = 0;
-    let criticalDOICount = 0;
-    let deadStockCount = 0;
-    let deadStockValue = 0;
-    let overStockValue = 0;
+    const riskyRows = intelligence.filter((item) =>
+      ["critical", "low", "slow_moving", "overstock"].includes(item.health_status)
+    );
 
-    const deadStockProducts: Array<{
-      id: string;
-      name: string;
-      stock: number;
-      price: number;
-      doi: number | null;
-      value: number;
-      reason: string;
-    }> = [];
+    const lowStockProducts = intelligence.filter(
+      (item) => item.health_status === "low"
+    );
 
-    const overStockProducts: Array<{
-      id: string;
-      name: string;
-      stock: number;
-      price: number;
-      doi: number | null;
-      value: number;
-      reason: string;
-    }> = [];
+    const criticalProducts = intelligence.filter(
+      (item) => item.health_status === "critical"
+    );
 
-    const allRiskProducts: Array<{
-      id: string;
-      name: string;
-      stock: number;
-      price: number;
-      doi: number | null;
-      value: number;
-      reason: string;
-    }> = [];
+    const slowMovingProducts = intelligence.filter(
+      (item) => item.health_status === "slow_moving"
+    );
 
-    for (const product of products) {
-      const stock = Number(product.stock_kg ?? 0);
-      const price = Number(product.price_per_kg ?? 0);
-      const threshold = Number(product.low_stock_threshold ?? 0);
-      const soldLast30Days = Number(salesByProduct.get(product.id) ?? 0);
-      const avgDailySales = soldLast30Days / DEAD_STOCK_DAYS;
-      const doi = avgDailySales > 0 ? stock / avgDailySales : null;
-      const productValue = stock * price;
-      const createdAt = product.created_at ? new Date(product.created_at) : null;
-const ageDays =
-  createdAt !== null
-    ? (Date.now() - createdAt.getTime()) / (1000 * 60 * 60 * 24)
-    : null;
-      if (threshold > 0 && stock <= threshold) {
-        lowStockCount += 1;
-      }
+    const overStockProducts = intelligence.filter(
+      (item) => item.health_status === "overstock"
+    );
 
-      if (doi !== null && doi > OVERSTOCK_DOI_LIMIT) {
-        overStockCount += 1;
-        overStockValue += productValue;
+    const slowMovingValue = slowMovingProducts.reduce(
+      (sum, item) => sum + item.inventory_value,
+      0
+    );
 
-        const item = {
-          id: product.id,
-          name: product.name,
-          stock,
-          price,
-          doi,
-          value: productValue,
-          reason: "Overstock",
-        };
+    const overStockValue = overStockProducts.reduce(
+      (sum, item) => sum + item.inventory_value,
+      0
+    );
 
-        overStockProducts.push(item);
-        allRiskProducts.push(item);
-      }
-
-      if (doi !== null && doi < CRITICAL_DOI_LIMIT) {
-        criticalDOICount += 1;
-      }
-
-     if (soldLast30Days === 0 && ageDays !== null && ageDays >= 7) {
-  deadStockCount += 1;
-  deadStockValue += productValue;
-
-  const item = {
-    id: product.id,
-    name: product.name,
-    stock,
-    price,
-    doi,
-    value: productValue,
-    reason: "Dead Stock",
-  };
-
-  deadStockProducts.push(item);
-  allRiskProducts.push(item);
-}
-    }
-
-    const totalRiskValue = deadStockValue + overStockValue;
+    const totalRiskValue = slowMovingValue + overStockValue;
 
     return {
-      lowStockCount,
-      overStockCount,
-      criticalDOICount,
-      deadStockCount,
-      deadStockValue,
+      intelligence,
+      productMap,
+      riskyRows,
+      lowStockCount: lowStockProducts.length,
+      criticalCount: criticalProducts.length,
+      slowMovingCount: slowMovingProducts.length,
+      overStockCount: overStockProducts.length,
+      slowMovingValue,
+      overStockValue,
       totalRiskValue,
-      deadStockProducts,
+      slowMovingProducts,
       overStockProducts,
-      allRiskProducts,
     };
   }, [products, sales]);
 
+  const riskSignalsCount =
+    riskData.lowStockCount +
+    riskData.criticalCount +
+    riskData.slowMovingCount +
+    riskData.overStockCount;
+
   const riskSummary =
-    riskData.totalRiskValue === 0 &&
-    riskData.deadStockCount === 0 &&
-    riskData.overStockCount === 0 &&
-    riskData.lowStockCount === 0
+    riskSignalsCount === 0
       ? "No major stock risk detected right now."
-      : `${
-          riskData.lowStockCount +
-          riskData.overStockCount +
-          riskData.criticalDOICount +
-          riskData.deadStockCount
-        } risk signals need attention.`;
+      : `${riskSignalsCount} risk signal${riskSignalsCount === 1 ? "" : "s"
+      } need attention.`;
 
   return (
     <div className="space-y-6">
@@ -321,7 +312,7 @@ const ageDays =
             Stock Risk
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Risk monitoring for low stock, overstock, critical DOI, dead stock,
+            Risk monitoring for low stock, overstock, slow movement, critical stock,
             and capital exposure.
           </p>
         </div>
@@ -356,8 +347,7 @@ const ageDays =
               {loading ? "Loading risk summary..." : riskSummary}
             </h2>
             <p className="mt-1 text-sm text-slate-600">
-              Focus first on high-value blocked stock and products with poor
-              movement.
+              Focus first on high-value blocked stock and products with poor movement.
             </p>
           </div>
         </div>
@@ -373,13 +363,7 @@ const ageDays =
             title="Low Stock Alerts"
             value={loading ? "—" : riskData.lowStockCount}
             subtitle="Products below reorder threshold"
-            badge={
-              loading
-                ? "Loading"
-                : riskData.lowStockCount === 0
-                ? "Safe"
-                : "Warning"
-            }
+            badge={loading ? "Loading" : riskData.lowStockCount === 0 ? "Safe" : "Warning"}
             tone="warning"
             icon={<AlertTriangle className="h-5 w-5" />}
           />
@@ -387,44 +371,26 @@ const ageDays =
           <RiskCard
             title="Overstock Alerts"
             value={loading ? "—" : riskData.overStockCount}
-            subtitle={`Coverage above ${OVERSTOCK_DOI_LIMIT} days`}
-            badge={
-              loading
-                ? "Loading"
-                : riskData.overStockCount === 0
-                ? "Safe"
-                : "High Stock"
-            }
+            subtitle="Too much stock compared to movement"
+            badge={loading ? "Loading" : riskData.overStockCount === 0 ? "Safe" : "High Stock"}
             tone="warning"
             icon={<Boxes className="h-5 w-5" />}
           />
 
           <RiskCard
-            title="Critical DOI Products"
-            value={loading ? "—" : riskData.criticalDOICount}
-            subtitle={`Coverage below ${CRITICAL_DOI_LIMIT} days`}
-            badge={
-              loading
-                ? "Loading"
-                : riskData.criticalDOICount === 0
-                ? "Stable"
-                : "Critical"
-            }
+            title="Critical Stock"
+            value={loading ? "—" : riskData.criticalCount}
+            subtitle="Empty or critically below threshold"
+            badge={loading ? "Loading" : riskData.criticalCount === 0 ? "Stable" : "Critical"}
             tone="danger"
-            icon={<TimerReset className="h-5 w-5" />}
+            icon={<ShieldAlert className="h-5 w-5" />}
           />
 
           <RiskCard
-            title="Dead Stock Products"
-            value={loading ? "—" : riskData.deadStockCount}
-            subtitle={`No movement in last ${DEAD_STOCK_DAYS} days`}
-            badge={
-              loading
-                ? "Loading"
-                : riskData.deadStockCount === 0
-                ? "Healthy"
-                : "Blocked"
-            }
+            title="Slow Moving Products"
+            value={loading ? "—" : riskData.slowMovingCount}
+            subtitle="Products selling slower than expected"
+            badge={loading ? "Loading" : riskData.slowMovingCount === 0 ? "Healthy" : "Slow"}
             tone="danger"
             icon={<ArchiveX className="h-5 w-5" />}
           />
@@ -438,16 +404,10 @@ const ageDays =
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <RiskCard
-            title="Dead Stock Value"
-            value={loading ? "—" : formatCurrency(riskData.deadStockValue)}
-            subtitle="Capital blocked in non-moving inventory"
-            badge={
-              loading
-                ? "Loading"
-                : riskData.deadStockValue === 0
-                ? "Safe"
-                : "Cash Locked"
-            }
+            title="Slow Moving Value"
+            value={loading ? "—" : formatCurrency(riskData.slowMovingValue)}
+            subtitle="Capital tied in slow-moving inventory"
+            badge={loading ? "Loading" : riskData.slowMovingValue === 0 ? "Safe" : "Cash Locked"}
             tone="money"
             large
             icon={<IndianRupee className="h-5 w-5" />}
@@ -456,14 +416,8 @@ const ageDays =
           <RiskCard
             title="Total Risk Value"
             value={loading ? "—" : formatCurrency(riskData.totalRiskValue)}
-            subtitle="Dead stock value + overstock exposure"
-            badge={
-              loading
-                ? "Loading"
-                : riskData.totalRiskValue === 0
-                ? "Controlled"
-                : "Attention"
-            }
+            subtitle="Slow moving value + overstock exposure"
+            badge={loading ? "Loading" : riskData.totalRiskValue === 0 ? "Controlled" : "Attention"}
             tone="money"
             large
             icon={<ShieldAlert className="h-5 w-5" />}
@@ -483,7 +437,7 @@ const ageDays =
                 Products Creating Stock Risk
               </h4>
               <p className="mt-1 text-sm text-slate-600">
-                Shows product names so you can identify risky items immediately.
+                New products are excluded from risk until enough movement history exists.
               </p>
             </div>
 
@@ -491,7 +445,7 @@ const ageDays =
               <div className="px-5 py-8 text-sm text-slate-600">
                 Loading risk products...
               </div>
-            ) : riskData.allRiskProducts.length === 0 ? (
+            ) : riskData.riskyRows.length === 0 ? (
               <div className="px-5 py-8 text-sm text-slate-600">
                 No risky products found right now.
               </div>
@@ -509,39 +463,41 @@ const ageDays =
                     </tr>
                   </thead>
                   <tbody>
-                    {riskData.allRiskProducts.map((item, index) => (
-                      <tr
-                        key={`${item.id}-${item.reason}-${index}`}
-                        className="border-t border-slate-100"
-                      >
-                        <td className="px-5 py-4 font-medium text-slate-900">
-                          {item.name}
-                        </td>
-                        <td className="px-5 py-4">
-                          <span
-                            className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${
-                              item.reason === "Dead Stock"
-                                ? "bg-rose-100 text-rose-700"
-                                : "bg-amber-100 text-amber-700"
-                            }`}
-                          >
-                            {item.reason}
-                          </span>
-                        </td>
-                        <td className="px-5 py-4 text-slate-700">
-                          {item.stock} kg
-                        </td>
-                        <td className="px-5 py-4 text-slate-700">
-                          {formatCurrency(item.price)}
-                        </td>
-                        <td className="px-5 py-4 text-slate-700">
-                          {formatDOI(item.doi)}
-                        </td>
-                        <td className="px-5 py-4 font-semibold text-slate-900">
-                          {formatCurrency(item.value)}
-                        </td>
-                      </tr>
-                    ))}
+                    {riskData.riskyRows.map((item, index) => {
+                      const product = riskData.productMap.get(String(item.product_id));
+
+                      return (
+                        <tr
+                          key={`${item.product_id}-${item.health_status}-${index}`}
+                          className="border-t border-slate-100"
+                        >
+                          <td className="px-5 py-4 font-medium text-slate-900">
+                            {item.product_name}
+                          </td>
+                          <td className="px-5 py-4">
+                            <span
+                              className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${getRiskBadgeClass(
+                                item.health_status
+                              )}`}
+                            >
+                              {getRiskLabel(item.health_status)}
+                            </span>
+                          </td>
+                          <td className="px-5 py-4 text-slate-700">
+                            {formatStock(product, item.stock_kg)}
+                          </td>
+                          <td className="px-5 py-4 text-slate-700">
+                            {formatCurrency(item.price_per_kg)}
+                          </td>
+                          <td className="px-5 py-4 text-slate-700">
+                            {formatDOI(item.days_of_inventory)}
+                          </td>
+                          <td className="px-5 py-4 font-semibold text-slate-900">
+                            {formatCurrency(item.inventory_value)}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -550,87 +506,25 @@ const ageDays =
         </div>
 
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-            <div className="border-b border-slate-200 bg-slate-50 px-5 py-4">
-              <h4 className="text-base font-semibold text-slate-900">
-                Dead Stock Product Names
-              </h4>
-              <p className="mt-1 text-sm text-slate-600">
-                Products with no movement in last {DEAD_STOCK_DAYS} days.
-              </p>
-            </div>
+          <RiskList
+            title="Slow Moving Product Names"
+            subtitle="Products selling slower than expected."
+            emptyText="No slow-moving products."
+            rows={riskData.slowMovingProducts}
+            productMap={riskData.productMap}
+            badgeText="Slow Moving"
+            badgeClass="bg-orange-100 text-orange-700"
+          />
 
-            {loading ? (
-              <div className="px-5 py-6 text-sm text-slate-600">
-                Loading dead stock products...
-              </div>
-            ) : riskData.deadStockProducts.length === 0 ? (
-              <div className="px-5 py-6 text-sm text-slate-600">
-                No dead stock products.
-              </div>
-            ) : (
-              <div className="divide-y divide-slate-100">
-                {riskData.deadStockProducts.map((item, index) => (
-                  <div
-                    key={`${item.id}-dead-${index}`}
-                    className="flex items-center justify-between px-5 py-4"
-                  >
-                    <div>
-                      <p className="font-medium text-slate-900">{item.name}</p>
-                      <p className="text-sm text-slate-600">
-                        Stock: {item.stock} kg · Value:{" "}
-                        {formatCurrency(item.value)}
-                      </p>
-                    </div>
-                    <span className="rounded-full bg-rose-100 px-2.5 py-1 text-xs font-medium text-rose-700">
-                      Dead Stock
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-            <div className="border-b border-slate-200 bg-slate-50 px-5 py-4">
-              <h4 className="text-base font-semibold text-slate-900">
-                Overstock Product Names
-              </h4>
-              <p className="mt-1 text-sm text-slate-600">
-                Products with inventory coverage above {OVERSTOCK_DOI_LIMIT} days.
-              </p>
-            </div>
-
-            {loading ? (
-              <div className="px-5 py-6 text-sm text-slate-600">
-                Loading overstock products...
-              </div>
-            ) : riskData.overStockProducts.length === 0 ? (
-              <div className="px-5 py-6 text-sm text-slate-600">
-                No overstock products.
-              </div>
-            ) : (
-              <div className="divide-y divide-slate-100">
-                {riskData.overStockProducts.map((item, index) => (
-                  <div
-                    key={`${item.id}-over-${index}`}
-                    className="flex items-center justify-between px-5 py-4"
-                  >
-                    <div>
-                      <p className="font-medium text-slate-900">{item.name}</p>
-                      <p className="text-sm text-slate-600">
-                        Stock: {item.stock} kg · Value:{" "}
-                        {formatCurrency(item.value)}
-                      </p>
-                    </div>
-                    <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-medium text-amber-700">
-                      Overstock
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+          <RiskList
+            title="Overstock Product Names"
+            subtitle="Products with too much stock compared to current movement."
+            emptyText="No overstock products."
+            rows={riskData.overStockProducts}
+            productMap={riskData.productMap}
+            badgeText="Overstock"
+            badgeClass="bg-amber-100 text-amber-700"
+          />
         </div>
       </div>
 
@@ -645,6 +539,64 @@ const ageDays =
           </a>
         </p>
       </div>
+    </div>
+  );
+}
+
+function RiskList({
+  title,
+  subtitle,
+  emptyText,
+  rows,
+  productMap,
+  badgeText,
+  badgeClass,
+}: {
+  title: string;
+  subtitle: string;
+  emptyText: string;
+  rows: ReturnType<typeof computeInventoryIntelligence>;
+  productMap: Map<string, Product>;
+  badgeText: string;
+  badgeClass: string;
+}) {
+  return (
+    <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+      <div className="border-b border-slate-200 bg-slate-50 px-5 py-4">
+        <h4 className="text-base font-semibold text-slate-900">{title}</h4>
+        <p className="mt-1 text-sm text-slate-600">{subtitle}</p>
+      </div>
+
+      {rows.length === 0 ? (
+        <div className="px-5 py-6 text-sm text-slate-600">{emptyText}</div>
+      ) : (
+        <div className="divide-y divide-slate-100">
+          {rows.map((item, index) => {
+            const product = productMap.get(String(item.product_id));
+
+            return (
+              <div
+                key={`${item.product_id}-${badgeText}-${index}`}
+                className="flex items-center justify-between gap-4 px-5 py-4"
+              >
+                <div>
+                  <p className="font-medium text-slate-900">{item.product_name}</p>
+                  <div className="text-sm text-slate-600">
+                    Stock: {formatStock(product, item.stock_kg)} · Value:{" "}
+                    {formatCurrency(item.inventory_value)}
+                  </div>
+                </div>
+
+                <span
+                  className={`rounded-full px-2.5 py-1 text-xs font-medium ${badgeClass}`}
+                >
+                  {badgeText}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

@@ -4,10 +4,15 @@ import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
 import { computeInventoryIntelligence } from "@/lib/inventoryIntelligence";
 
+type WeightMode = "variable" | "fixed";
+
 type Product = {
   id: string;
   name: string;
   stock_kg: number | null;
+  stock_packets: number | null;
+  packet_weight: number | null;
+  weight_mode: WeightMode | null;
   price_per_kg: number | null;
   low_stock_threshold: number | null;
   created_at: string | null;
@@ -21,10 +26,10 @@ type DailySale = {
 };
 const statusMap = {
   critical: { label: "Critical", tone: "danger" as const },
-  low: { label: "Low", tone: "warning" as const },
-  healthy: { label: "Healthy", tone: "success" as const },
+  low: { label: "Low Stock", tone: "warning" as const },
+  slow_moving: { label: "Slow Moving", tone: "warning" as const },
   overstock: { label: "Overstock", tone: "warning" as const },
-  no_sales_data: { label: "No sales data", tone: "neutral" as const },
+  healthy: { label: "Healthy", tone: "success" as const },
   new_product: { label: "New Product", tone: "neutral" as const },
 };
 
@@ -32,6 +37,76 @@ function isoDate(d: Date) {
   return d.toISOString().slice(0, 10);
 }
 
+function isFixedProduct(product?: Product) {
+  return (
+    String(product?.weight_mode ?? "").toLowerCase().trim() === "fixed" &&
+    Number(product?.packet_weight ?? 0) > 0
+  );
+}
+
+function formatStockForBusiness(row: any, product?: Product) {
+  const stockKg = Number(row.stock_kg ?? 0);
+
+  if (isFixedProduct(product)) {
+    const packetWeight = Number(product?.packet_weight ?? 0);
+    const packets = stockKg / packetWeight;
+
+    return (
+      <div>
+        <div className="font-medium text-slate-900">
+          {packets.toLocaleString("en-IN", { maximumFractionDigits: 2 })} packets
+        </div>
+        <div className="text-xs text-slate-500">
+          {stockKg.toLocaleString("en-IN")} kg total
+        </div>
+      </div>
+    );
+  }
+
+  return <span>{stockKg.toLocaleString("en-IN")} kg</span>;
+}
+
+function formatThresholdForBusiness(row: any, product?: Product) {
+  const thresholdKg = Number(row.low_stock_threshold ?? 0);
+
+  if (isFixedProduct(product)) {
+    const packetWeight = Number(product?.packet_weight ?? 0);
+    const packets = thresholdKg / packetWeight;
+
+    return (
+      <div>
+        <div className="font-medium text-slate-900">
+          {packets.toLocaleString("en-IN", { maximumFractionDigits: 2 })} packets
+        </div>
+        <div className="text-xs text-slate-500">
+          {thresholdKg.toLocaleString("en-IN")} kg
+        </div>
+      </div>
+    );
+  }
+
+  return <span>{thresholdKg.toLocaleString("en-IN")} kg</span>;
+}
+
+function formatSalesSpeed(row: any, product?: Product) {
+  const avgKgPerDay = Number(row.avg_daily_sales_30d ?? 0);
+
+  if (avgKgPerDay <= 0) return "—";
+
+  if (isFixedProduct(product)) {
+    const packetWeight = Number(product?.packet_weight ?? 0);
+    const packetsPerDay = avgKgPerDay / packetWeight;
+
+    if (packetsPerDay >= 1) {
+      return `${packetsPerDay.toFixed(1)} packets/day`;
+    }
+
+    const daysPerPacket = Math.round(1 / packetsPerDay);
+    return `1 packet every ${daysPerPacket} days`;
+  }
+
+  return `${avgKgPerDay.toFixed(1)} kg/day`;
+}
 export default function InventoryHealth() {
   const [products, setProducts] = useState<Product[]>([]);
   const [sales, setSales] = useState<DailySale[]>([]);
@@ -49,7 +124,7 @@ export default function InventoryHealth() {
 
     const { data: prodData, error: prodError } = await supabase
       .from("products")
-      .select("id, name, stock_kg, price_per_kg, low_stock_threshold, created_at");
+      .select("id, name, stock_kg, stock_packets, packet_weight, weight_mode, price_per_kg, low_stock_threshold, created_at");
 
     if (prodError) {
       setErrorMsg(prodError.message);
@@ -60,16 +135,16 @@ export default function InventoryHealth() {
     const prodRows = (prodData ?? []) as Product[];
     setProducts(prodRows);
 
-   const from = new Date();
-from.setDate(from.getDate() - 29);
-const fromISO = isoDate(from);
-const todayISO = isoDate(new Date());
+    const from = new Date();
+    from.setDate(from.getDate() - 29);
+    const fromISO = isoDate(from);
+    const todayISO = isoDate(new Date());
 
-const { data: salesData, error: salesError } = await supabase
-  .from("sales")
-  .select("id, product_id, quantity_kg, sale_date")
-  .gte("sale_date", fromISO)
-  .lte("sale_date", todayISO);
+    const { data: salesData, error: salesError } = await supabase
+      .from("sales")
+      .select("id, product_id, quantity_kg, sale_date")
+      .gte("sale_date", fromISO)
+      .lte("sale_date", todayISO);
 
     if (salesError) {
       console.error("Sales fetch error:", salesError.message);
@@ -232,9 +307,9 @@ const { data: salesData, error: salesError } = await supabase
             <thead className="text-left text-xs uppercase tracking-wide text-slate-500">
               <tr className="border-b border-slate-200">
                 <th className="py-3 pr-4">Product</th>
-                <th className="py-3 pr-4">Stock (kg)</th>
+                <th className="py-3 pr-4">Stock</th>
                 <th className="py-3 pr-4">Threshold</th>
-                <th className="py-3 pr-4">Avg Daily Sales (30d)</th>
+                <th className="py-3 pr-4">Stock Movement</th>
                 <th className="py-3 pr-4">Days of Inventory</th>
                 <th className="py-3">Health Status</th>
               </tr>
@@ -253,7 +328,12 @@ const { data: salesData, error: salesError } = await supabase
                 [...derived.rows]
                   .sort((a, b) => b.stock_kg - a.stock_kg)
                   .map((p) => {
-                    const risk = statusMap[p.health_status];
+                    const risk =
+                      statusMap[p.health_status as keyof typeof statusMap] ??
+                      statusMap.healthy;
+                    const product = products.find(
+                      (item) => String(item.id).trim() === String(p.product_id).trim()
+                    );
 
                     return (
                       <tr key={p.product_id} className="hover:bg-slate-50">
@@ -262,35 +342,35 @@ const { data: salesData, error: salesError } = await supabase
                             {p.product_name}
                           </div>
                           <div className="text-xs text-slate-500">
-                            {p.health_status === "low"
-  ? "Below threshold"
-  : p.health_status === "overstock"
-    ? "Overstock condition"
-    : p.health_status === "critical"
-      ? "Critical stock"
-      : p.health_status === "no_sales_data"
-        ? "No sales data"
-        : p.health_status === "new_product"
-          ? "Recently added product"
-          : "Healthy stock"}
+                            {p.health_status === "critical"
+                              ? "Urgent reorder needed"
+                              : p.health_status === "low"
+                                ? "Below stock threshold"
+                                : p.health_status === "slow_moving"
+                                  ? "Selling slowly"
+                                  : p.health_status === "overstock"
+                                    ? "Too much stock for current movement"
+                                    : p.health_status === "new_product"
+                                      ? "Recently added product"
+                                      : "Healthy stock"}
                           </div>
                         </td>
                         <td className="py-3 pr-4">
-                          {p.stock_kg.toLocaleString("en-IN")}
+                          {formatStockForBusiness(p, product)}
+                        </td>
+
+                        <td className="py-3 pr-4">
+                          {formatThresholdForBusiness(p, product)}
                         </td>
                         <td className="py-3 pr-4">
-                          {p.low_stock_threshold.toLocaleString("en-IN")}
-                        </td>
-                        <td className="py-3 pr-4">
-                          {p.avg_daily_sales_30d > 0
-                            ? p.avg_daily_sales_30d.toFixed(1)
-                            : "—"}
+                          {formatSalesSpeed(p, product)}
                         </td>
                         <td className="py-3 pr-4">
                           {p.days_of_inventory === null
                             ? "—"
                             : `${p.days_of_inventory.toFixed(1)} days`}
                         </td>
+
                         <td className="py-3">
                           <Badge tone={risk.tone} text={risk.label} />
                         </td>

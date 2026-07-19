@@ -10,7 +10,7 @@ type Customer = {
   auth_user_id: string | null;
   is_blocked: boolean | null;
 };
-
+type WeightMode = "variable" | "fixed";
 type Product = {
   id: string;
   name: string;
@@ -18,6 +18,9 @@ type Product = {
   stock_kg: number;
   reserved_kg: number;
   unit_type: string | null;
+   weight_mode: WeightMode | null;
+  packet_weight: number | null;
+  stock_packets: number | null;
 };
 
 type RecentOrder = {
@@ -86,19 +89,33 @@ export default function CustomerShopPage() {
     return "bg-slate-50 text-slate-700 border-slate-200";
   };
 
-  const getStockClasses = (stock: number) => {
-    if (stock <= 0) return "text-red-700";
-    if (stock <= 100) return "text-red-600";
-    if (stock <= 500) return "text-amber-600";
-    return "text-emerald-600";
-  };
+ const getStockClasses = (stock: number, product?: Product) => {
+  if (stock <= 0) return "text-red-700";
 
-  const getStockLabel = (stock: number) => {
-    if (stock <= 0) return "Out of stock";
-    if (stock <= 100) return "Low";
-    if (stock <= 500) return "Limited";
+  if (product && isFixedProduct(product)) {
+    if (stock <= 5) return "text-red-600";
+    if (stock <= 20) return "text-amber-600";
+    return "text-emerald-600";
+  }
+
+  if (stock <= 100) return "text-red-600";
+  if (stock <= 500) return "text-amber-600";
+  return "text-emerald-600";
+};
+
+const getStockLabel = (stock: number, product?: Product) => {
+  if (stock <= 0) return "Out of stock";
+
+  if (product && isFixedProduct(product)) {
+    if (stock <= 5) return "Low";
+    if (stock <= 20) return "Limited";
     return "Available";
-  };
+  }
+
+  if (stock <= 100) return "Low";
+  if (stock <= 500) return "Limited";
+  return "Available";
+};
 
   const loadShopData = async (isRefresh = false) => {
     try {
@@ -142,10 +159,10 @@ export default function CustomerShopPage() {
       }
 
       setCustomer(customerData);
-
+      setPageError(null);
       const { data: productsData, error: productsError } = await supabase
         .from("products")
-        .select("id, name, price_per_kg, stock_kg, reserved_kg, unit_type")
+        .select("id, name, price_per_kg, stock_kg, reserved_kg, unit_type, weight_mode, packet_weight, stock_packets")
         .order("created_at", { ascending: false });
 
       if (productsError) {
@@ -168,6 +185,7 @@ export default function CustomerShopPage() {
       }
 
       setRecentOrders(ordersData || []);
+      setPageError(null);
     } catch (error) {
       console.error("SHOP LOAD ERROR:", error);
       setPageError("Something went wrong while loading shop data.");
@@ -203,19 +221,19 @@ export default function CustomerShopPage() {
       return;
     }
 
-    const availableStock =
-      Number(product.stock_kg|| 0) - Number(product.reserved_kg || 0);
+    const availableStock = getAvailableQuantity(product);
+const displayUnit = getDisplayUnit(product);
 
-    if (quantity > availableStock) {
-      setPageError(
-        `Only ${availableStock} kg is available for ${product.name}.`
-      );
-      return;
-    }
+if (quantity > availableStock) {
+  setPageError(
+    `Only ${availableStock} ${displayUnit} is available for ${product.name}.`
+  );
+  return;
+}
 
     setPlacingOrderId(product.id);
 
-    const quantityNumber = Number(quantity);
+    const quantityNumber = getOrderQuantityInKg(product, quantity);
     
     const { data: orderId, error } = await supabase.rpc(
       "place_order_with_stock_lock",
@@ -295,6 +313,78 @@ export default function CustomerShopPage() {
       </div>
     );
   }
+  const isFixedProduct = (product: Product) => product.weight_mode === "fixed";
+
+const getPacketWeight = (product: Product) => Number(product.packet_weight || 0);
+const getStockPackets = (product: Product) => {
+  const packetWeight = getPacketWeight(product);
+  if (packetWeight <= 0) return 0;
+
+  return Number(product.stock_kg || 0) / packetWeight;
+};
+
+const getReservedPackets = (product: Product) => {
+  const packetWeight = getPacketWeight(product);
+  if (packetWeight <= 0) return 0;
+
+  return Number(product.reserved_kg || 0) / packetWeight;
+};
+
+const getAvailablePackets = (product: Product) => {
+  return getStockPackets(product) - getReservedPackets(product);
+};
+
+const getDisplayUnit = (product: Product) => {
+  if (isFixedProduct(product)) return product.unit_type || "bags";
+  return "kg";
+};
+
+const getDisplayStock = (product: Product) => {
+  if (isFixedProduct(product)) {
+    return `${getStockPackets(product).toLocaleString("en-IN")} ${getDisplayUnit(product)}`;
+  }
+
+  return `${Number(product.stock_kg || 0).toLocaleString("en-IN")} kg`;
+};
+
+const getDisplayReserved = (product: Product) => {
+  if (isFixedProduct(product)) {
+    return `${getReservedPackets(product).toLocaleString("en-IN")} ${getDisplayUnit(product)}`;
+  }
+
+  return `${Number(product.reserved_kg || 0).toLocaleString("en-IN")} kg`;
+};
+
+const getDisplayAvailable = (product: Product) => {
+  if (isFixedProduct(product)) {
+    return `${getAvailablePackets(product).toLocaleString("en-IN")} ${getDisplayUnit(product)}`;
+  }
+
+  const availableKg = Number(product.stock_kg || 0) - Number(product.reserved_kg || 0);
+  return `${availableKg.toLocaleString("en-IN")} kg`;
+};
+
+const getAvailableQuantity = (product: Product) => {
+  if (isFixedProduct(product)) return getAvailablePackets(product);
+
+  return Number(product.stock_kg || 0) - Number(product.reserved_kg || 0);
+};
+
+const getEstimatedTotal = (product: Product, quantity: number) => {
+  if (isFixedProduct(product)) {
+    return quantity * getPacketWeight(product) * Number(product.price_per_kg || 0);
+  }
+
+  return quantity * Number(product.price_per_kg || 0);
+};
+
+const getOrderQuantityInKg = (product: Product, quantity: number) => {
+  if (isFixedProduct(product)) {
+    return quantity * getPacketWeight(product);
+  }
+
+  return quantity;
+};
 
   if (pageError && !customer) {
     return (
@@ -428,9 +518,9 @@ export default function CustomerShopPage() {
                   <tr className="border-b border-slate-200 text-left">
                     <th className="px-5 py-4 font-semibold text-slate-600">Product</th>
                     <th className="px-5 py-4 font-semibold text-slate-600">Price / kg</th>
-                    <th className="px-5 py-4 font-semibold text-slate-600">Total Stock</th>
+                    <th className="px-5 py-4 font-semibold text-slate-600">Total packets / stock</th>
 <th className="px-5 py-4 font-semibold text-slate-600">Reserved</th>
-<th className="px-5 py-4 font-semibold text-slate-600">Available</th>
+<th className="px-5 py-4 font-semibold text-slate-600">Available packets / stock</th>
                     <th className="px-5 py-4 font-semibold text-slate-600">Unit</th>
                     <th className="px-5 py-4 font-semibold text-slate-600">Quantity</th>
                     <th className="px-5 py-4 font-semibold text-slate-600">Estimated Total</th>
@@ -443,11 +533,12 @@ export default function CustomerShopPage() {
                     const qtyValue = quantities[product.id] ?? "";
                     const numericQty = Number(qtyValue || 0);
                     const estimatedTotal =
-                      !Number.isNaN(numericQty) && numericQty > 0
-                        ? numericQty * Number(product.price_per_kg)
-                        : 0;
-                        const availableStock =
-  Number(product.stock_kg|| 0) - Number(product.reserved_kg || 0);
+  !Number.isNaN(numericQty) && numericQty > 0
+    ? getEstimatedTotal(product, numericQty)
+    : 0;
+
+const availableStock = getAvailableQuantity(product);
+const displayUnit = getDisplayUnit(product);
                     return (
                       <tr
                         key={product.id}
@@ -460,8 +551,8 @@ export default function CustomerShopPage() {
                             </p>
                             <p className="mt-1 text-xs text-slate-500">
                               Status:{" "}
-                              <span className={`font-semibold ${getStockClasses(Number(availableStock || 0))}`}>
-                                {getStockLabel(Number(availableStock || 0))}
+                              <span className={`font-semibold ${getStockClasses(Number(availableStock || 0), product)}`}>
+                                {getStockLabel(Number(availableStock || 0), product)}
                               </span>
                             </p>
                           </div>
@@ -473,24 +564,24 @@ export default function CustomerShopPage() {
 
                          <td className="px-5 py-4 align-middle">
   <span className="font-semibold text-slate-900">
-    {Number(product.stock_kg || 0)} kg
+   {getDisplayStock(product)}
   </span>
 </td>
 
 <td className="px-5 py-4 align-middle">
   <span className="font-semibold text-amber-600">
-    {Number(product.reserved_kg || 0)} kg
+   {getDisplayReserved(product)}
   </span>
 </td>
 
 <td className="px-5 py-4 align-middle">
-  <span className={`font-semibold ${getStockClasses(Number(availableStock || 0))}`}>
-    {Number(availableStock || 0)} kg
+  <span className={`font-semibold ${getStockClasses(Number(availableStock || 0), product)}`}>
+   {getDisplayAvailable(product)}
   </span>
 </td>
 
                         <td className="px-5 py-4 align-middle text-slate-700">
-                          {product.unit_type || "kg"}
+                         {displayUnit}
                         </td>
 
                         <td className="px-5 py-4 align-middle">
@@ -500,7 +591,7 @@ export default function CustomerShopPage() {
                             step="0.01"
                             value={qtyValue}
                             onChange={(e) => handleQuantityChange(product.id, e.target.value)}
-                            placeholder="Enter kg"
+                           placeholder={isFixedProduct(product) ? `Enter ${displayUnit}` : "Enter kg"}
                             className="w-28 rounded-xl border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
                           />
                         </td>
@@ -510,9 +601,11 @@ export default function CustomerShopPage() {
                             {formatCurrency(estimatedTotal)}
                           </div>
                           <div className="mt-1 text-xs text-slate-500">
-                            {qtyValue && Number(qtyValue) > 0
-                              ? `${qtyValue} kg × ${formatCurrency(Number(product.price_per_kg || 0))}`
-                              : "Enter quantity"}
+                           {qtyValue && Number(qtyValue) > 0
+  ? isFixedProduct(product)
+    ? `${qtyValue} ${displayUnit} × ${getPacketWeight(product)} kg × ${formatCurrency(Number(product.price_per_kg || 0))}`
+    : `${qtyValue} kg × ${formatCurrency(Number(product.price_per_kg || 0))}`
+  : "Enter quantity"}
                           </div>
                         </td>
 

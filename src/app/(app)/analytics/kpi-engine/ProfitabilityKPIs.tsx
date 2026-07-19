@@ -9,13 +9,16 @@ type Product = {
   stock_kg: number | null;
   price_per_kg: number | null;
   low_stock_threshold: number | null;
-  cost_price?: number | null; // Assuming this might exist
+  cost_price?: number | null;
+  stock_packets: number | null;
+  packet_weight: number | null;
+  weight_mode: "variable" | "fixed" | null;// Assuming this might exist
 };
 
 type DailySale = {
-  product_id: string;
+  product_id: string | null;
   quantity_kg: number | null;
-  sale_date: string;
+  sale_date: string | null;
   selling_price_per_kg: number | null;
 };
 
@@ -35,7 +38,25 @@ function formatINR(n: number) {
 function formatPercent(n: number) {
   return `${n.toFixed(1)}%`;
 }
+function isFixedProduct(product?: Product) {
+  return (
+    String(product?.weight_mode ?? "").toLowerCase().trim() === "fixed" &&
+    safeNum(product?.packet_weight) > 0
+  );
+}
 
+function formatQtyForBusiness(kg: number, product?: Product) {
+  if (isFixedProduct(product)) {
+    const packetWeight = safeNum(product?.packet_weight);
+    const packets = kg / packetWeight;
+
+    return `${packets.toLocaleString("en-IN", {
+      maximumFractionDigits: 2,
+    })} packets`;
+  }
+
+  return `${kg.toLocaleString("en-IN")} kg`;
+}
 export default function ProfitabilityKPIs() {
   const [products, setProducts] = useState<Product[]>([]);
   const [sales, setSales] = useState<DailySale[]>([]);
@@ -55,13 +76,13 @@ export default function ProfitabilityKPIs() {
     // Try to fetch cost_price if it exists, otherwise we'll use assumptions
     const { data: prodData, error: prodError } = await supabase
       .from("products")
-      .select("id, name, stock_kg, price_per_kg, low_stock_threshold, cost_price");
+      .select("id, name, stock_kg, stock_packets, packet_weight, weight_mode, price_per_kg, low_stock_threshold, cost_price");
 
     if (prodError) {
       // If cost_price doesn't exist, try without it
       const { data: fallbackData, error: fallbackError } = await supabase
         .from("products")
-        .select("id, name, stock_kg, price_per_kg, low_stock_threshold");
+        .select("id, name, stock_kg, stock_packets, packet_weight, weight_mode, price_per_kg, low_stock_threshold");
 
       if (fallbackError) {
         setErrorMsg(fallbackError.message);
@@ -103,16 +124,19 @@ export default function ProfitabilityKPIs() {
 
     // Process sales data
     for (const s of sales) {
+      if (!s.product_id) continue;
+
       const existing = salesByProduct.get(s.product_id);
       if (existing) {
         const qty = safeNum(s.quantity_kg);
         existing.total += qty;
 
         // Calculate revenue
-        const product = products.find(p => p.id === s.product_id);
-        if (product) {
-          existing.revenue += qty * safeNum(product.price_per_kg);
-        }
+        const salePrice = safeNum(s.selling_price_per_kg);
+        const product = products.find((p) => p.id === s.product_id);
+        const fallbackPrice = safeNum(product?.price_per_kg);
+
+        existing.revenue += qty * (salePrice > 0 ? salePrice : fallbackPrice);
       }
     }
 
@@ -361,7 +385,7 @@ export default function ProfitabilityKPIs() {
             <thead className="text-left text-xs uppercase tracking-wide text-slate-500">
               <tr className="border-b border-slate-200">
                 <th className="py-3 pr-4">Product</th>
-                <th className="py-3 pr-4">Sold (kg)</th>
+                <th className="py-3 pr-4">Sold</th>
                 <th className="py-3 pr-4">Revenue</th>
                 <th className="py-3 pr-4">Cost</th>
                 <th className="py-3 pr-4">Profit</th>
@@ -389,7 +413,7 @@ export default function ProfitabilityKPIs() {
                         <div className="font-medium text-slate-900">{p.name}</div>
                       </td>
                       <td className="py-3 pr-4">
-                        {p.totalSold.toLocaleString("en-IN")}
+                        {formatQtyForBusiness(p.totalSold, p)}
                       </td>
                       <td className="py-3 pr-4 font-semibold">
                         {formatINR(p.totalRevenue)}
@@ -477,7 +501,7 @@ function Badge({
         ? "bg-amber-50 text-amber-700 border-amber-200"
         : tone === "success"
           ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-        : "bg-slate-50 text-slate-700 border-slate-200";
+          : "bg-slate-50 text-slate-700 border-slate-200";
 
   return (
     <span className={`inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-semibold ${cls}`}>

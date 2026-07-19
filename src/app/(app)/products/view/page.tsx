@@ -12,6 +12,7 @@ type ProductRow = {
   unit_type: string | null;
   price_per_kg: number | null;
   stock_kg: number | null;
+  stock_packets: number | null;
   low_stock_threshold: number | null;
   size_lot_grade: string | null;
   product_type: string | null;
@@ -63,7 +64,7 @@ export default function ViewProductsPage() {
     const { data, error } = await supabase
       .from("products")
       .select(
-        "id, name, unit_type, price_per_kg, stock_kg, low_stock_threshold, size_lot_grade, product_type, packet_weight, weight_mode"
+        "id, name, unit_type, price_per_kg, stock_kg, stock_packets, low_stock_threshold, size_lot_grade, product_type, packet_weight, weight_mode"
       )
       .order("id", { ascending: false });
 
@@ -233,6 +234,23 @@ export default function ViewProductsPage() {
     }
     return "Variable";
   };
+  const stockDisplay = (p: ProductRow) => {
+  if (p.weight_mode === "fixed") {
+    return `${Number(p.stock_packets ?? 0).toLocaleString("en-IN")} bags`;
+  }
+
+  return `${Number(p.stock_kg ?? 0).toLocaleString("en-IN")} kg`;
+};
+
+const packetInfoDisplay = (p: ProductRow) => {
+  if (p.weight_mode !== "fixed") return "—";
+
+  const packetWeight = Number(p.packet_weight ?? 0);
+  const pricePerKg = Number(p.price_per_kg ?? 0);
+  const pricePerBag = packetWeight * pricePerKg;
+
+  return `1 bag = ${packetWeight} kg • ₹${pricePerKg}/kg • ₹${pricePerBag.toLocaleString("en-IN")}/bag`;
+};
 
   return (
     <div className="min-h-screen bg-[#0B1220] text-white">
@@ -366,7 +384,7 @@ export default function ViewProductsPage() {
                   <th className="text-left px-5 py-4 font-medium">Product Type</th>
                   <th className="text-left px-5 py-4 font-medium">Weight Type</th>
                   <th className="text-left px-5 py-4 font-medium">Unit</th>
-                  <th className="text-right px-5 py-4 font-medium">Stock (kg)</th>
+                  <th className="text-right px-5 py-4 font-medium">Available Stock</th>
                   <th className="text-right px-5 py-4 font-medium">₹/kg</th>
                   <th className="text-right px-5 py-4 font-medium">Value</th>
                   <th className="text-right px-5 py-4 font-medium">Low stock</th>
@@ -408,11 +426,15 @@ export default function ViewProductsPage() {
                         <td className="px-5 py-4 text-white/70">{weightLabel(p)}</td>
                         <td className="px-5 py-4 text-white/70">{p.unit_type ?? "—"}</td>
 
-                        <td className="px-5 py-4 text-right">
-                          <span className={isLow ? "text-amber-300 font-semibold" : "text-white"}>
-                            {stock}
-                          </span>
-                        </td>
+                       <td className="px-5 py-4 text-right">
+  <div className={isLow ? "text-amber-300 font-semibold" : "text-white"}>
+    {stockDisplay(p)}
+  </div>
+
+  <div className="text-xs text-white/45">
+    {packetInfoDisplay(p)}
+  </div>
+</td>
 
                         <td className="px-5 py-4 text-right text-white/80">₹ {price}</td>
 

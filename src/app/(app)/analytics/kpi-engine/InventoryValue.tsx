@@ -3,11 +3,15 @@
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
 
+type WeightMode = "variable" | "fixed";
+
 type Product = {
   id: string;
   name: string;
   stock_kg: number | null;
   price_per_kg: number | null;
+  packet_weight: number | null;
+  weight_mode: WeightMode | null;
 };
 
 type NameValue = {
@@ -22,6 +26,54 @@ function safeNum(v: unknown) {
 
 function formatINR(n: number) {
   return `₹ ${Math.round(n).toLocaleString("en-IN")}`;
+}
+function isFixedProduct(product: Product) {
+  return (
+    String(product.weight_mode ?? "").toLowerCase().trim() === "fixed" &&
+    safeNum(product.packet_weight) > 0
+  );
+}
+
+function formatStock(product: Product) {
+  const stockKg = safeNum(product.stock_kg);
+
+  if (isFixedProduct(product)) {
+    const packetWeight = safeNum(product.packet_weight);
+    const packets = stockKg / packetWeight;
+
+    return (
+      <div>
+        <div className="font-medium text-slate-900">
+          {packets.toLocaleString("en-IN", { maximumFractionDigits: 2 })} packets
+        </div>
+        <div className="text-xs text-slate-500">
+          {stockKg.toLocaleString("en-IN")} kg total
+        </div>
+      </div>
+    );
+  }
+
+  return <span>{stockKg.toLocaleString("en-IN")} kg</span>;
+}
+
+function formatPrice(product: Product) {
+  const pricePerKg = safeNum(product.price_per_kg);
+
+  if (isFixedProduct(product)) {
+    const packetWeight = safeNum(product.packet_weight);
+    const pricePerPacket = packetWeight * pricePerKg;
+
+    return (
+      <div>
+        <div className="font-medium text-slate-900">{formatINR(pricePerKg)}/kg</div>
+        <div className="text-xs text-slate-500">
+          {formatINR(pricePerPacket)} per packet
+        </div>
+      </div>
+    );
+  }
+
+  return <span>{formatINR(pricePerKg)}/kg</span>;
 }
 
 export default function InventoryValue() {
@@ -39,7 +91,7 @@ export default function InventoryValue() {
 
     const { data, error } = await supabase
       .from("products")
-      .select("id, name, stock_kg, price_per_kg");
+      .select("id, name, stock_kg, price_per_kg, packet_weight, weight_mode");
 
     if (error) {
       setErrorMsg(error.message);
@@ -67,17 +119,17 @@ export default function InventoryValue() {
     const topValueProduct =
       values.length > 0
         ? values.reduce(
-            (best, cur) => (cur.value > best.value ? cur : best),
-            values[0]
-          )
+          (best, cur) => (cur.value > best.value ? cur : best),
+          values[0]
+        )
         : null;
 
     const lowestValueProduct =
       values.length > 0
         ? values.reduce(
-            (best, cur) => (cur.value < best.value ? cur : best),
-            values[0]
-          )
+          (best, cur) => (cur.value < best.value ? cur : best),
+          values[0]
+        )
         : null;
 
     const top5ValueProducts = [...values]
@@ -159,7 +211,7 @@ export default function InventoryValue() {
       <div className="mt-6 rounded-2xl border border-slate-200 bg-white p-5">
         <div className="flex items-center justify-between">
           <h3 className="text-base font-semibold text-slate-900">
-            Top 5 by Inventory Value
+            Top {Math.min(5, products.length)} by Inventory Value
           </h3>
           <span className="text-xs text-slate-500">₹ value</span>
         </div>
@@ -198,7 +250,7 @@ export default function InventoryValue() {
           Product Value Table
         </h3>
         <p className="mt-1 text-sm text-slate-500">
-          Current value is calculated as stock_kg × price_per_kg.
+          Current value is calculated from total kg × price per kg. Fixed products are displayed in packets for easier wholesale reading.
         </p>
 
         <div className="mt-4 overflow-x-auto">
@@ -206,8 +258,8 @@ export default function InventoryValue() {
             <thead className="text-left text-xs uppercase tracking-wide text-slate-500">
               <tr className="border-b border-slate-200">
                 <th className="py-3 pr-4">Product</th>
-                <th className="py-3 pr-4">Stock (kg)</th>
-                <th className="py-3 pr-4">Price/kg</th>
+                <th className="py-3 pr-4">Stock </th>
+                <th className="py-3 pr-4">Price</th>
                 <th className="py-3">Inventory Value</th>
               </tr>
             </thead>
@@ -240,11 +292,18 @@ export default function InventoryValue() {
                       <td className="py-3 pr-4 font-medium text-slate-900">
                         {p.name}
                       </td>
+
                       <td className="py-3 pr-4">
-                        {p.stock.toLocaleString("en-IN")}
+                        {formatStock(p)}
                       </td>
-                      <td className="py-3 pr-4">{formatINR(p.price)}</td>
-                      <td className="py-3 font-semibold">{formatINR(p.value)}</td>
+
+                      <td className="py-3 pr-4">
+                        {formatPrice(p)}
+                      </td>
+
+                      <td className="py-3 font-semibold">
+                        {formatINR(p.value)}
+                      </td>
                     </tr>
                   ))
               )}

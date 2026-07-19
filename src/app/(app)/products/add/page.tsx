@@ -26,10 +26,19 @@ export default function AddProductPage() {
   const [pricePerKg, setPricePerKg] = useState<string>("");
   const [costPrice, setCostPrice] = useState<string>("");
   const [stockKg, setStockKg] = useState<string>("");
+  const [stockPackets, setStockPackets] = useState<string>("");
   const [lowStockThreshold, setLowStockThreshold] = useState<string>("");
 
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const calculatedStockKg =
+  weightMode === "fixed" &&
+  packetWeight.trim() !== "" &&
+  stockPackets.trim() !== "" &&
+  !Number.isNaN(Number(packetWeight)) &&
+  !Number.isNaN(Number(stockPackets))
+    ? Number(packetWeight) * Number(stockPackets)
+    : null;
 
   useEffect(() => {
     const init = async () => {
@@ -66,10 +75,18 @@ export default function AddProductPage() {
       return "Cost price is greater than selling price.";
     }
 
-    if (stockKg.trim() === "" || Number.isNaN(Number(stockKg)))
-      return "Stock (kg) must be a number.";
-    if (Number(stockKg) < 0) return "Stock cannot be negative.";
+   
+    if (weightMode === "fixed") {
+  if (stockPackets.trim() === "" || Number.isNaN(Number(stockPackets)))
+    return "Number of bags/packets is required for fixed weight products.";
 
+  if (Number(stockPackets) < 0)
+    return "Number of bags/packets cannot be negative.";
+} else {
+  if (stockKg.trim() === "" || Number.isNaN(Number(stockKg)))
+    return "Stock (kg) must be a number.";
+ if (Number(stockKg) < 0) return "Stock cannot be negative.";
+}
     if (
       lowStockThreshold.trim() !== "" &&
       Number.isNaN(Number(lowStockThreshold))
@@ -108,6 +125,7 @@ export default function AddProductPage() {
     setCostPrice("");
     setStockKg("");
     setLowStockThreshold("");
+    setStockPackets("");
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -132,18 +150,31 @@ export default function AddProductPage() {
       packet_weight: weightMode === "fixed" ? Number(packetWeight) : null,
       price_per_kg: Number(pricePerKg),
       cost_price: costPrice.trim() === "" ? null : Number(costPrice),
-      stock_kg: Number(stockKg),
+      stock_packets: weightMode === "fixed" ? Number(stockPackets) : null,
+stock_kg:
+  weightMode === "fixed"
+    ? Number(packetWeight) * Number(stockPackets)
+    : Number(stockKg),
       low_stock_threshold:
         lowStockThreshold.trim() === "" ? null : Number(lowStockThreshold),
     };
+const response = await fetch("/api/products", {
+  method: "POST",
+  headers: {
+    "Content-Type": "application/json",
+  },
+  body: JSON.stringify(payload),
+});
 
-    const { error } = await supabase.from("products").insert([payload]);
+const result = await response.json();
 
-    if (error) {
-      setError(error.message);
-      setSaving(false);
-      return;
-    }
+if (!response.ok) {
+  alert(result.error || "Failed to create product");
+  return;
+}
+
+alert("Product created successfully");
+    
 
     setMessage("Product added successfully!");
     setSaving(false);
@@ -303,16 +334,34 @@ export default function AddProductPage() {
                 />
               </Field>
 
-              <Field label="Stock (Kg) *">
-                <input
-                  value={stockKg}
-                  onChange={(e) => setStockKg(e.target.value)}
-                  placeholder="e.g. 200"
-                  className="w-full rounded-xl border border-white/10 bg-black/30 px-4 py-3 text-white placeholder:text-white/30 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  required
-                />
-              </Field>
+              {weightMode === "fixed" ? (
+  <Field label="Stock Bags / Packets *">
+    <input
+      value={stockPackets}
+      onChange={(e) => setStockPackets(e.target.value)}
+      placeholder="e.g. 340"
+      className="w-full rounded-xl border border-white/10 bg-black/30 px-4 py-3 text-white placeholder:text-white/30 focus:outline-none focus:ring-2 focus:ring-blue-500"
+      required
+    />
 
+    {calculatedStockKg !== null && (
+      <p className="mt-2 text-xs text-white/50">
+        Total stock = {stockPackets} × {packetWeight} kg ={" "}
+        {calculatedStockKg} kg
+      </p>
+    )}
+  </Field>
+) : (
+  <Field label="Stock (Kg) *">
+    <input
+      value={stockKg}
+      onChange={(e) => setStockKg(e.target.value)}
+      placeholder="e.g. 17000"
+      className="w-full rounded-xl border border-white/10 bg-black/30 px-4 py-3 text-white placeholder:text-white/30 focus:outline-none focus:ring-2 focus:ring-blue-500"
+      required
+    />
+  </Field>
+)}
               <Field label="Low Stock Threshold (optional)">
                 <input
                   value={lowStockThreshold}

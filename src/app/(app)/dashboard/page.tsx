@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
 import AISmartInsights from "@/components/analytics/AISmartInsights";
 import AdminAssistantChat from "@/components/ai/AdminAssistantChat";
+import { computeInventoryIntelligence } from "@/lib/inventoryIntelligence";
 
 type FilterRange = "today" | "7d" | "30d";
 
@@ -12,10 +13,14 @@ type ProductRow = {
   id: string;
   name: string | null;
   stock_kg: number | null;
+  stock_packets: number | null;
+  packet_weight: number | null;
+  weight_mode: "variable" | "fixed" | null;
   low_stock_threshold: number | null;
   price_per_kg: number | null;
   cost_price: number | null;
   unit_type: string | null;
+  created_at: string | null;
 };
 
 type SaleRow = {
@@ -51,6 +56,7 @@ type OrderRow = {
 type DashboardData = {
   products: ProductRow[];
   sales: SaleRow[];
+  healthSales: SaleRow[];
   orders: OrderRow[];
 };
 
@@ -61,10 +67,11 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [range, setRange] = useState<FilterRange>("today");
   const [data, setData] = useState<DashboardData>({
-    products: [],
-    sales: [],
-    orders: [],
-  });
+  products: [],
+  sales: [],
+  healthSales: [],
+  orders: [],
+});
   const [error, setError] = useState<string | null>(null);
 
   const today = new Date();
@@ -241,37 +248,50 @@ export default function DashboardPage() {
       })
       .slice(0, 6);
   }, [data.orders]);
+const stockStatusBreakdown = useMemo(() => {
+  const intelligence = computeInventoryIntelligence({
+    products: data.products,
+    sales: data.healthSales,
+  });
 
-  const stockStatusBreakdown = useMemo(() => {
-    const low = data.products.filter((p) => {
-      const stock = Number(p.stock_kg ?? 0);
-      const thr = Number(p.low_stock_threshold ?? 0);
-      return thr > 0 && stock <= thr;
-    }).length;
+  const healthy = intelligence.filter(
+    (p) => p.health_status === "healthy"
+  ).length;
 
-    const over = data.products.filter(
-      (p) => Number(p.stock_kg ?? 0) > 5000
-    ).length;
+  const low = intelligence.filter(
+    (p) =>
+      p.health_status === "low" ||
+      p.health_status === "critical"
+  ).length;
 
-    const healthy = Math.max(data.products.length - low - over, 0);
+  const overstock = intelligence.filter(
+    (p) => p.health_status === "overstock"
+  ).length;
 
-    return [
-      { label: "Healthy", value: healthy },
-      { label: "Low Stock", value: low },
-      { label: "Overstock", value: over },
-    ];
-  }, [data.products]);
+  const slowMoving = intelligence.filter(
+    (p) => p.health_status === "slow_moving"
+  ).length;
 
+  return [
+    { label: "Healthy", value: healthy },
+    { label: "Low Stock", value: low },
+    { label: "Overstock", value: overstock },
+    { label: "Slow Moving", value: slowMoving },
+  ];
+}, [data.products, data.healthSales]);
   useEffect(() => {
     fetchDashboard();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
- 
-
-  async function fetchDashboard() {
+ async function fetchDashboard() {
     setLoading(true);
     setError(null);
+      const healthStartDate = (() => {
+    const d = new Date();
+    d.setDate(d.getDate() - 29);
+    return formatDate(d);
+  })();
 
     const { data: userRes, error: userErr } = await supabase.auth.getUser();
 
@@ -285,9 +305,9 @@ export default function DashboardPage() {
     try {
       const productsPromise = supabase
         .from("products")
-        .select(
-          "id, name, stock_kg, low_stock_threshold, price_per_kg, cost_price, unit_type"
-        )
+       .select(
+  "id, name, stock_kg, stock_packets, packet_weight, weight_mode, low_stock_threshold, price_per_kg, cost_price, unit_type, created_at"
+)
         .order("created_at", { ascending: false });
 
       const salesPromise = supabase
@@ -298,6 +318,15 @@ export default function DashboardPage() {
         .gte("sale_date", startDate)
         .lte("sale_date", todayStr)
         .order("sale_date", { ascending: true });
+            const healthSalesPromise = supabase
+  .from("sales")
+  .select(
+    "id, product_id, sale_date, quantity_kg, selling_price_per_kg, created_at, customer_id, sale_source, order_id, notes"
+  )
+  .gte("sale_date", healthStartDate)
+  .lte("sale_date", todayStr)
+  .order("sale_date", { ascending: true });
+
 
       const ordersPromise = supabase
         .from("orders")
@@ -306,12 +335,16 @@ export default function DashboardPage() {
         )
         .order("created_at", { ascending: false })
         .limit(50);
-
-      const [productsRes, salesRes, ordersRes] = await Promise.all([
-        productsPromise,
-        salesPromise,
-        ordersPromise,
-      ]);
+    
+      const [productsRes, salesRes, healthSalesRes, ordersRes] = await Promise.all([
+  productsPromise,
+  salesPromise,
+  healthSalesPromise,
+  ordersPromise,
+]);
+if (healthSalesRes.error) {
+  throw new Error(`Health sales error: ${healthSalesRes.error.message}`);
+}
 
       if (productsRes.error) {
         throw new Error(`Products error: ${productsRes.error.message}`);
@@ -324,10 +357,11 @@ export default function DashboardPage() {
       }
 
       setData({
-        products: (productsRes.data ?? []) as ProductRow[],
-        sales: (salesRes.data ?? []) as SaleRow[],
-        orders: (ordersRes.data ?? []) as OrderRow[],
-      });
+  products: (productsRes.data ?? []) as ProductRow[],
+  sales: (salesRes.data ?? []) as SaleRow[],
+  healthSales: (healthSalesRes.data ?? []) as SaleRow[],
+  orders: (ordersRes.data ?? []) as OrderRow[],
+});
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load dashboard");
     } finally {

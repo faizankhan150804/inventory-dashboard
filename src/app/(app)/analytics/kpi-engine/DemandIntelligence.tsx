@@ -2,20 +2,26 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
+import { computeInventoryIntelligence } from "@/lib/inventoryIntelligence";
 
 type Product = {
   id: string;
   name: string;
   stock_kg: number | null;
+  stock_packets: number | null;
+  packet_weight: number | null;
+  weight_mode: "variable" | "fixed" | null;
   price_per_kg: number | null;
   low_stock_threshold: number | null;
 };
 
 type DailySale = {
-  product_id: string;
+  id: string;
+  product_id: string | null;
   quantity_kg: number | null;
-  sale_date: string;
-  selling_price_per_kg: number | null;
+  sale_date: string | null;
+  selling_price_per_kg?: number | null;
+  created_at?: string | null;
 };
 
 function safeNum(v: unknown) {
@@ -33,6 +39,25 @@ function formatINR(n: number) {
 
 function formatPercent(n: number) {
   return `${n.toFixed(1)}%`;
+}
+function isFixedProduct(product?: Product) {
+  return (
+    String(product?.weight_mode ?? "").toLowerCase().trim() === "fixed" &&
+    safeNum(product?.packet_weight) > 0
+  );
+}
+
+function formatQtyForBusiness(kg: number, product?: Product) {
+  if (isFixedProduct(product)) {
+    const packetWeight = safeNum(product?.packet_weight);
+    const packets = kg / packetWeight;
+
+    return `${packets.toLocaleString("en-IN", {
+      maximumFractionDigits: 2,
+    })} packets`;
+  }
+
+  return `${kg.toLocaleString("en-IN")} kg`;
 }
 
 type ForecastTone = "danger" | "warning" | "success" | "neutral";
@@ -100,7 +125,7 @@ export default function DemandIntelligence() {
 
     const { data: prodData, error: prodError } = await supabase
       .from("products")
-      .select("id, name, stock_kg, price_per_kg, low_stock_threshold");
+      .select("id, name, stock_kg, stock_packets, packet_weight, weight_mode, price_per_kg, low_stock_threshold");
 
     if (prodError) {
       setErrorMsg(prodError.message);
@@ -117,7 +142,7 @@ export default function DemandIntelligence() {
 
     const { data: salesData, error: salesError } = await supabase
       .from("sales")
-      .select("product_id, quantity_kg, sale_date, selling_price_per_kg")
+      .select("id, product_id, quantity_kg, sale_date, selling_price_per_kg")
       .gte("sale_date", fromISO);
 
     if (salesError) {
@@ -131,6 +156,10 @@ export default function DemandIntelligence() {
   }
 
   const derived = useMemo(() => {
+    const intelligence = computeInventoryIntelligence({
+      products,
+      sales,
+    });
     const today = new Date();
     const last7Start = new Date();
     last7Start.setDate(today.getDate() - 6);
@@ -156,16 +185,22 @@ export default function DemandIntelligence() {
     });
 
     for (const s of sales) {
+      if (!s.product_id) continue;
+
       const existing = salesByProduct.get(s.product_id);
+
       if (existing) {
         const qty = safeNum(s.quantity_kg);
         existing.total += qty;
-        existing.days.add(s.sale_date);
+
+        if (s.sale_date) {
+          existing.days.add(s.sale_date);
+        }
 
         const sellingPrice = safeNum(s.selling_price_per_kg);
         existing.revenue += qty * sellingPrice;
 
-        if (s.sale_date >= last7StartISO) {
+        if (s.sale_date && s.sale_date >= last7StartISO) {
           existing.sold7d += qty;
         }
       }
@@ -178,7 +213,7 @@ export default function DemandIntelligence() {
         const price = safeNum(p.price_per_kg);
         const activeDays = salesData.days.size;
 
-       const avgDailySales = salesData.total / analysisPeriod;
+        const avgDailySales = salesData.total / analysisPeriod;
         const turnoverRatio = stock > 0 ? salesData.total / stock : 0;
         const inventoryValue = stock * price;
 
@@ -190,11 +225,14 @@ export default function DemandIntelligence() {
         const reorderSignal =
           daysToStockout !== null && daysToStockout <= 14 && stock > 0;
 
-        const soldLast30Days = salesData.total;
-        const soldLast7Days = salesData.sold7d;
+        const shared = intelligence.find((item) => item.product_id === p.id);
 
-        const avgDailySales7d = soldLast7Days / 7;
-        const avgDailySales30d = soldLast30Days / Math.max(analysisPeriod, 1);
+        const soldLast7Days = shared?.sold_last_7_days ?? salesData.sold7d;
+        const soldLast30Days = shared?.sold_last_30_days ?? salesData.total;
+
+        const avgDailySales7d = shared?.avg_daily_sales_7d ?? soldLast7Days / 7;
+        const avgDailySales30d =
+          shared?.avg_daily_sales_30d ?? soldLast30Days / Math.max(analysisPeriod, 1);
 
         // Weighted forecast: more importance to recent demand
         const predictedDailyDemand =
@@ -242,9 +280,12 @@ export default function DemandIntelligence() {
 
     const fastMovingProducts = [...demandAnalysis]
       .sort((a, b) => b.velocityScore - a.velocityScore)
-      .slice(0, 10);
+      .slice(0, 5);
+
+    const fastIds = new Set(fastMovingProducts.map((p) => p.id));
 
     const slowMovingProducts = [...demandAnalysis]
+      .filter((p) => !fastIds.has(p.id))
       .sort((a, b) => a.velocityScore - b.velocityScore)
       .slice(0, 10);
 
@@ -262,9 +303,13 @@ export default function DemandIntelligence() {
     const midPoint = new Date();
     midPoint.setDate(midPoint.getDate() - analysisPeriod / 2);
     const midPointISO = isoDate(midPoint);
+    const recentSales = sales.filter(
+      (s) => s.sale_date !== null && s.sale_date >= midPointISO
+    );
 
-    const recentSales = sales.filter((s) => s.sale_date >= midPointISO);
-    const olderSales = sales.filter((s) => s.sale_date < midPointISO);
+    const olderSales = sales.filter(
+      (s) => s.sale_date !== null && s.sale_date < midPointISO
+    );
 
     const recentVolume = recentSales.reduce(
       (sum, s) => sum + safeNum(s.quantity_kg),
@@ -274,9 +319,14 @@ export default function DemandIntelligence() {
       (sum, s) => sum + safeNum(s.quantity_kg),
       0
     );
+    const rawDemandTrend =
+      olderVolume > 0
+        ? ((recentVolume - olderVolume) / olderVolume) * 100
+        : recentVolume > 0
+          ? 100
+          : 0;
 
-    const demandTrend =
-      olderVolume > 0 ? ((recentVolume - olderVolume) / olderVolume) * 100 : 0;
+    const demandTrend = Math.max(Math.min(rawDemandTrend, 100), -100);
 
     const forecastRiskCount = demandAnalysis.filter(
       (p) =>
@@ -296,7 +346,7 @@ export default function DemandIntelligence() {
       avgVelocityScore:
         demandAnalysis.length > 0
           ? demandAnalysis.reduce((sum, p) => sum + p.velocityScore, 0) /
-            demandAnalysis.length
+          demandAnalysis.length
           : 0,
     };
   }, [products, sales, analysisPeriod]);
@@ -417,16 +467,16 @@ export default function DemandIntelligence() {
                       <div className="font-medium text-slate-900">{p.name}</div>
                     </td>
                     <td className="py-3 pr-4">
-                      {p.soldLast7Days.toLocaleString("en-IN")} kg
+                      {formatQtyForBusiness(p.soldLast7Days, p)}
                     </td>
                     <td className="py-3 pr-4">
-                      {p.soldLast30Days.toLocaleString("en-IN")} kg
+                      {formatQtyForBusiness(p.soldLast30Days, p)}
                     </td>
                     <td className="py-3 pr-4">
-                      {Math.round(p.predicted7Days).toLocaleString("en-IN")} kg
+                      {formatQtyForBusiness(p.predicted7Days, p)}
                     </td>
                     <td className="py-3 pr-4">
-                      {Math.round(p.predicted30Days).toLocaleString("en-IN")} kg
+                      {formatQtyForBusiness(p.predicted30Days, p)}
                     </td>
                     <td className="py-3 pr-4">
                       <Badge
@@ -441,7 +491,7 @@ export default function DemandIntelligence() {
                       />
                     </td>
                     <td className="py-3 pr-4">
-                      {p.stock.toLocaleString("en-IN")} kg
+                      {formatQtyForBusiness(p.stock, p)}
                     </td>
                     <td className="py-3">
                       <Badge
@@ -481,7 +531,7 @@ export default function DemandIntelligence() {
                   <div>
                     <div className="font-medium text-slate-900">{p.name}</div>
                     <div className="text-sm text-slate-500">
-                      {p.avgDailySales.toFixed(1)} kg/day
+                      {formatQtyForBusiness(p.avgDailySales, p)}/day
                     </div>
                   </div>
                   <Badge tone="success" text={`#${idx + 1}`} />
@@ -514,7 +564,7 @@ export default function DemandIntelligence() {
                   <div>
                     <div className="font-medium text-slate-900">{p.name}</div>
                     <div className="text-sm text-slate-500">
-                      {p.avgDailySales.toFixed(1)} kg/day
+                      {formatQtyForBusiness(p.avgDailySales, p)}/day
                     </div>
                   </div>
                   <Badge tone="warning" text={`#${idx + 1}`} />
@@ -565,10 +615,10 @@ export default function DemandIntelligence() {
                       <div className="font-medium text-slate-900">{p.name}</div>
                     </td>
                     <td className="py-3 pr-4">
-                      {p.stock.toLocaleString("en-IN")} kg
+                      {formatQtyForBusiness(p.stock, p)}
                     </td>
                     <td className="py-3 pr-4">
-                      {p.avgDailySales.toFixed(1)} kg/day
+                      {formatQtyForBusiness(p.avgDailySales, p)}/day
                     </td>
                     <td className="py-3 pr-4">
                       {p.daysToStockout
@@ -616,7 +666,7 @@ export default function DemandIntelligence() {
               <tr className="border-b border-slate-200">
                 <th className="py-3 pr-4">Rank</th>
                 <th className="py-3 pr-4">Product</th>
-                <th className="py-3 pr-4">Total Sold (kg)</th>
+                <th className="py-3 pr-4">Total Sold</th>
                 <th className="py-3 pr-4">Avg Daily Sales</th>
                 <th className="py-3 pr-4">Active Days</th>
                 <th className="py-3 pr-4">Turnover Ratio</th>
@@ -647,10 +697,10 @@ export default function DemandIntelligence() {
                       <div className="font-medium text-slate-900">{p.name}</div>
                     </td>
                     <td className="py-3 pr-4">
-                      {p.totalSold.toLocaleString("en-IN")}
+                      {formatQtyForBusiness(p.totalSold, p)}
                     </td>
                     <td className="py-3 pr-4">
-                      {p.avgDailySales.toFixed(1)}
+                      {formatQtyForBusiness(p.avgDailySales, p)}/day
                     </td>
                     <td className="py-3 pr-4">{p.activeDays}</td>
                     <td className="py-3 pr-4">
