@@ -1,36 +1,119 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# 📦 Inventory & Order Management System
 
-## Getting Started
+A full-stack Inventory & Order Management System built for wholesale businesses to simplify inventory tracking, order processing, customer and vendor management, payment tracking, analytics, and live agricultural market intelligence. The application is designed with scalability, security, and real-world business workflows in mind.
 
-First, run the development server:
+---
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+## 🚀 Features
+
+### 📦 Inventory Management
+- Product management (Add, Edit, Delete)
+- Stock tracking
+- Low stock alerts
+- Inventory valuation
+
+### 🛒 Order Management
+- Customer order placement
+- Order approval workflow
+- Order status tracking
+- Payment management
+
+### 👥 Customer & Vendor Management
+- Customer profiles
+- Vendor management
+- Purchase history
+- Payment history
+
+### 📊 Analytics Dashboard
+- Inventory Health
+- Inventory Value
+- Demand Intelligence
+- Profitability KPIs
+- Stock Risk Analysis
+
+### 📈 Live Market Intelligence
+- Live agricultural market prices
+- Historical price tracking
+- Market analytics
+- Commodity insights
+
+### 🔐 Authentication & Security
+- Role-based authentication
+- Protected routes
+- Secure API endpoints
+
+---
+
+## 🛠 Tech Stack
+
+### Frontend
+- React
+- Next.js
+- TypeScript
+- Tailwind CSS
+
+### Backend
+- Next.js API Routes
+- REST APIs
+
+### Database
+- PostgreSQL
+- Supabase
+
+### Tools
+- Git
+- GitHub
+- VS Code
+
+---
+
+## 📁 Project Structure
+
+```text
+src/
+├── app/
+├── components/
+├── hooks/
+├── lib/
+├── types/
+└── ...
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+---
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## ⚙️ Installation
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```bash
+git clone https://github.com/faizankhan150804/inventory-dashboard.git
 
-## Learn More
+cd inventory-dashboard
 
-To learn more about Next.js, take a look at the following resources:
+npm install
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+npm run dev
+```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+Visit:
 
-## Deploy on Vercel
+```
+http://localhost:3000
+```
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+---
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## 🔮 Future Enhancements
+
+- AI Demand Forecasting
+- Smart Inventory Recommendations
+- Price Trend Prediction
+- AI Business Assistant
+- Mobile Application
+
+---
+
+## 👨‍💻 Author
+
+**Mayana Faizan Ahamed Khan**
+
+GitHub:
+https://github.com/faizankhan150804
